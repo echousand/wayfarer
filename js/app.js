@@ -8,7 +8,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 let view = $('#view');
 const PALETTES = ['sage', 'blush', 'lavender', 'sky', 'butter', 'peach'];
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 
 /* ================= Theme ================= */
 const darkMQ = matchMedia('(prefers-color-scheme: dark)');
@@ -45,6 +45,10 @@ const packPct = t => t.packing.length ? Math.round(100 * t.packing.filter(p => p
 
 function itemSub(it) {
   const bits = [];
+  if (it.type === 'hotel' && isDate(it.endDate) && isDate(it.date) && it.endDate > it.date) {
+    const n = daysBetween(it.date, it.endDate);
+    bits.push(`Check in${isTime(it.time) ? ' ' + fmtTime(it.time) : ''} · ${n} night${n === 1 ? '' : 's'}`);
+  }
   if (it.place && it.place !== it.title) bits.push(it.place);
   if (it.endTime && it.type !== 'hotel') bits.push(`until ${fmtTime(it.endTime)}${it.endDate && it.endDate !== it.date ? ` (${fmtDay(it.endDate)})` : ''}`);
   if (it.confirmation) bits.push(`Conf. ${it.confirmation}`);
@@ -58,7 +62,7 @@ function itemRow(trip, it, opts = {}) {
     <div class="ic">${icon(it.type === 'home' ? 'home' : it.type)}</div>
     <div>
       <div class="t">${esc(it.title)}</div>
-      ${itemSub(it) ? `<div class="s">${esc(itemSub(it))}</div>` : ''}
+      ${!opts.checkout && itemSub(it) ? `<div class="s">${esc(itemSub(it))}</div>` : ''}
       ${it.who ? `<div class="who">${esc(it.who)}</div>` : ''}
       ${opts.clash ? `<div class="flag">Overlaps another item</div>` : ''}
     </div>
@@ -128,6 +132,9 @@ function tripForm(trip) {
       <div class="field"><span>Trip color</span><div class="swatches">
         ${PALETTES.map(p => `<label class="c-${p}"><input type="radio" name="color" value="${p}" ${t.color === p ? 'checked' : ''} aria-label="${p}"><span></span></label>`).join('')}
       </div></div>
+      ${trip ? '' : `<details class="card"${S.state.trips.length ? '' : ' open'}><summary>Start from a pasted AI plan (optional)</summary>
+        <p class="muted small">Paste a plan from ChatGPT, Claude or a TripIt-style export. Dates fill in from the plan, and you review every item before it's added.</p>
+        <textarea class="input" name="seed" rows="6" placeholder="Paste the plan here"></textarea></details>`}
       <button class="btn block" type="submit">${trip ? 'Save' : 'Create trip'}</button>
       ${trip ? `<div class="row-btns" style="justify-content:center"><button type="button" class="btn danger" data-act="delete-trip">Delete trip</button></div>` : ''}
     </form>`;
@@ -161,8 +168,23 @@ function bindTripForm(trip) {
       S.save();
       location.hash = `#/trip/${trip.id}`;
     } else {
+      const seed = (data.seed || '').trim(); delete data.seed;
+      if (seed) {
+        const pre = parsePlan(seed, { startDate: data.startDate, country: data.country }).items;
+        const starts = pre.map(i => i.date).filter(isDate).sort();
+        const ends = pre.map(i => i.endDate || i.date).filter(isDate).sort();
+        if (!data.startDate && starts.length) data.startDate = starts[0];
+        if (!data.endDate && ends.length) data.endDate = ends.at(-1);
+        if (data.country === 'US' && /\b(china|beijing|shanghai|guangzhou|shenzhen|zhengzhou|chengdu|xi'?an)\b/i.test(seed)) {
+          data.country = 'CN'; if (!tzTouched || data.timezone === deviceTz()) data.timezone = countryTz('CN');
+        }
+      }
       const t = S.createTrip(data);
-      location.hash = `#/trip/${t.id}`;
+      if (seed) {
+        const { items, format } = parsePlan(seed, t);
+        importDraft = { tripId: t.id, kind: 'plan', text: seed, format, items: items.map(x => ({ ...x, _id: uid(), _keep: true })) };
+        location.hash = `#/trip/${t.id}/import`;
+      } else location.hash = `#/trip/${t.id}`;
     }
   });
   f.querySelector('[data-act="delete-trip"]')?.addEventListener('click', () => {
@@ -198,14 +220,20 @@ function viewTrip(trip) {
   const undated = items.filter(i => !isDate(i.date));
   const isPast = it => current && isDate(it.date) && minutesUntil(now, it.date, it.endTime || it.time || '23:59') < 0;
 
+  const stays = items.filter(it => it.type === 'hotel' && isDate(it.date) && isDate(it.endDate) && it.endDate > it.date);
   const dayBlocks = days.map((d, i) => {
-    const list = items.filter(it => it.date === d);
+    let list = items.filter(it => it.date === d);
+    const checkouts = stays.filter(h => h.endDate === d).map(h => ({ ...h, title: `Check out: ${h.title}`, time: h.endTime || '', _checkout: true }));
+    if (checkouts.length) { const lead = list.filter(it => it.type === 'home' && /leave/i.test(it.title)); list = [...lead, ...checkouts, ...list.filter(it => !lead.includes(it))]; }
+    const sleeping = stays.filter(h => h.date <= d && h.endDate > d && h.date !== d);
+    const stayLine = sleeping.length ? `<div class="muted small" style="padding:0 4px 8px">${icon('hotel')} Staying at ${esc(sleeping.map(h => h.title).join(' and '))}</div>` : '';
     const n = daysBetween(trip.startDate || d, d) + 1;
     return `<section class="day" id="d-${d}">
       <div class="day-head"><span class="d">${n >= 1 && isDate(trip.startDate) ? `Day ${n}` : fmtDay(d)}</span><span class="w">${esc(fmtDayLong(d))}</span>
         ${d === now.date ? '<span class="pill today">Today</span>' : ''}
         <a class="btn ghost small" style="margin-left:${d === now.date ? '0' : 'auto'};min-height:32px" href="#/trip/${trip.id}/item/new?date=${d}" aria-label="Add to ${esc(fmtDayLong(d))}">${icon('plus')}</a></div>
-      ${list.length ? list.map(it => itemRow(trip, it, { clash: clashes.has(it.id), past: isPast(it) })).join('') : `<div class="muted small" style="padding:0 4px 8px">Nothing planned yet.</div>`}
+      ${stayLine}
+      ${list.length ? list.map(it => itemRow(trip, it, { clash: !it._checkout && clashes.has(it.id), past: isPast(it), checkout: it._checkout })).join('') : `<div class="muted small" style="padding:0 4px 8px">Nothing planned yet.</div>`}
     </section>`;
   }).join('');
 
@@ -277,7 +305,7 @@ function bindItemForm(trip, it) {
 
 function viewItem(trip, it) {
   const url = directionsUrl(it, trip);
-  const app = MAP_APPS[mapAppFor(trip)];
+  const app = MAP_APPS[mapAppFor(trip, it)];
   const rows = [
     ['When', [fmtDayLong(it.date), fmtTime(it.time)].filter(Boolean).join(' · ') || 'Not scheduled'],
     ['Until', it.endTime || it.endDate ? [it.endDate && it.endDate !== it.date ? fmtDayLong(it.endDate) : '', fmtTime(it.endTime)].filter(Boolean).join(' · ') : ''],
@@ -296,7 +324,6 @@ function viewItem(trip, it) {
       ${it.confirmation ? `<button class="btn secondary" data-act="copy-conf">${icon('copy')} Copy code</button>` : ''}
     </div>
     <div class="card"><dl class="kv">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd class="${k === 'Confirmation' ? 'mono' : ''}">${esc(v).replace(/\n/g, '<br>')}</dd>`).join('')}</dl></div>
-    ${url && mapAppFor(trip) !== 'google' ? '' : ''}
     <details class="card"><summary>Open in a different map app</summary>
       <div class="row-btns">${Object.entries(MAP_APPS).map(([k, n]) => { const u = directionsUrl(it, trip, k); return u ? `<a class="btn secondary" href="${esc(u)}" target="_blank" rel="noopener">${esc(n)}</a>` : ''; }).join('')}</div>
     </details>`;
@@ -422,13 +449,13 @@ function viewReview(trip) {
   return `
     <div class="topbar"><button class="back" style="background:none;border:0;cursor:pointer" data-act="cancel-review">${icon('back')}<span>Edit text</span></button></div>
     <h1>Review</h1>
-    <p class="sub">${d.items.length ? `Found ${d.items.length} items${d.format === 'text' ? ' (read from plain text, so check the times)' : ''}. Untick anything you don't want, and fix dates or times.` : 'Nothing could be read from that text. Go back and try the AI prompt.'}</p>
+    <p class="sub">${d.items.length ? `Found ${d.items.length} items${d.format === 'text' ? ' (read from plain text, so check the times)' : d.format === 'blocks' ? ' from the TripIt-style plan' : ''}. Untick anything you don't want, and fix dates or times.` : 'Nothing could be read from that text. Go back and try the AI prompt.'}</p>
     ${order.map(date => `<h3>${date ? esc(fmtDayLong(date)) : 'No date'}</h3><div class="list">
       ${groups[date].map(x => `<div class="li draft">
         <button class="check ${x._keep ? 'on' : ''}" data-act="toggle-draft" data-id="${x._id}" aria-label="Keep">${icon('check')}</button>
         <div class="grow">
           <div><b>${esc(x.title)}</b>${clashes.has(x._id) ? '<span class="tag clash">Overlaps</span>' : '<span class="tag new">New</span>'}${!x.date ? '<span class="tag nodate">No date</span>' : ''}</div>
-          ${x.place || x.notes ? `<div class="muted small">${esc([x.place, x.notes].filter(Boolean).join(' · '))}</div>` : ''}
+          ${x.place || x.notes ? `<div class="muted small">${esc((t => t.length > 140 ? t.slice(0, 137) + '…' : t)([x.place, x.notes].filter(Boolean).join(' · ')))}</div>` : ''}
           <div class="grid2" style="margin-top:8px">
             <input class="input" type="date" value="${esc(x.date)}" data-edit="date" data-id="${x._id}" aria-label="Date">
             <input class="input" type="time" value="${esc(x.time)}" data-edit="time" data-id="${x._id}" aria-label="Time">

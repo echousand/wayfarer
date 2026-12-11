@@ -1,5 +1,5 @@
 import { addDays, isDate, fmtDay } from './util.js';
-import { countryName } from './maps.js';
+import { countryName, guessItemCountry } from './maps.js';
 
 export const TYPES = ['flight', 'drive', 'train', 'hotel', 'food', 'activity', 'other'];
 export const TYPE_LABEL = { flight: 'Flight', drive: 'Drive', train: 'Train', hotel: 'Stay', food: 'Food', activity: 'Activity', other: 'Other', home: 'Home' };
@@ -67,7 +67,7 @@ export function normDate(v, trip) {
 
 export function guessType(text) {
   const s = text.toLowerCase();
-  if (/\b(flight|fly|flies|airport|depart|departs|boarding|airline|land|lands|landing|pvg|pek|pkx)\b/.test(s)) return 'flight';
+  if (/\b(flight|fly|flies|airport|depart|departs|departure|boarding|airline|landing|lands at|pvg|pek|pkx)\b/.test(s)) return 'flight';
   if (/\b(train|rail|metro|subway|bullet|maglev)\b/.test(s)) return 'train';
   if (/\b(hotel|check[ -]?in|check[ -]?out|airbnb|hostel|resort|stay)\b/.test(s)) return 'hotel';
   if (/\b(breakfast|lunch|dinner|brunch|restaurant|cafe|café|coffee|eat|food|dumpling|tea house|bar)\b/.test(s)) return 'food';
@@ -97,6 +97,7 @@ function normItem(o, trip) {
     localAddress: String(o.localAddress || o.local_address || '').trim(),
     confirmation: String(o.confirmation || o.confirmationCode || '').trim(),
     notes: String(o.notes || o.description || '').trim(),
+    ...(o.country ? { country: String(o.country).toUpperCase() } : {}),
   };
 }
 
@@ -157,8 +158,84 @@ function parseText(text, trip) {
   return out;
 }
 
+/* TripIt-style export: blocks of "Activity Information" / "Hotel Information"
+   with "Key : value" lines, ending in "***" / "End of ... Information". */
+const BLOCK_HEAD = /^\s*(activity|hotel|flight|lodging|car rental|rail|restaurant|transportation)\s+information\s*$/im;
+
+function parseBlocks(text, trip) {
+  const out = [];
+  const lines = text.split(/\r?\n/);
+  let cur = null;
+  const flush = () => {
+    if (!cur) return;
+    const f = cur.fields, g = (...keys) => { for (const k of keys) if (f[k]) return f[k]; return ''; };
+    const tbd = v => (/^(tbd|n\/a|none|-)$/i.test(v.trim()) ? '' : v.trim());
+    const kind = cur.kind;
+    const conf = tbd(g('booking confirmation #', 'confirmation #', 'confirmation number', 'confirmation'));
+    const notes = g('notes', 'description');
+    if (kind === 'hotel' || kind === 'lodging') {
+      const name = g('property name', 'hotel name', 'name');
+      if (name) out.push({
+        type: 'hotel', title: name, date: normDate(g('check-in date', 'check in date', 'start date'), trip), time: normTime(g('check-in time')),
+        endDate: normDate(g('check-out date', 'check out date', 'end date'), trip), endTime: normTime(g('check-out time')),
+        place: name, address: g('address', 'location'), localAddress: '', confirmation: conf, notes,
+      });
+    } else {
+      const title = g('activity name', 'name', 'title', 'airline', 'restaurant name') || kind;
+      const start = normDate(g('start date', 'date', 'departure date'), trip);
+      const end = normDate(g('end date', 'arrival date'), trip);
+      out.push({
+        type: guessType(title), title, date: start, time: normTime(g('start time', 'departure time', 'time')),
+        endDate: end && end !== start ? end : '', endTime: normTime(g('end time', 'arrival time')),
+        place: g('location', 'venue'), address: g('address'), localAddress: '', confirmation: conf, notes,
+      });
+    }
+    cur = null;
+  };
+  for (const line of lines) {
+    const head = line.match(BLOCK_HEAD);
+    if (head && !/^\s*end of/i.test(line)) { flush(); cur = { kind: head[1].toLowerCase(), fields: {} }; continue; }
+    if (/^\s*(\*\*\*|end of .*information)\s*$/i.test(line)) { flush(); continue; }
+    if (!cur) continue;
+    const kv = line.match(/^\s*([^:]{2,40}?)\s*:\s*(.*)$/);
+    if (kv) { cur.last = kv[1].toLowerCase(); cur.fields[cur.last] = kv[2].trim(); }
+    else if (cur.last && line.trim()) cur.fields[cur.last] += ' ' + line.trim();
+  }
+  flush();
+  return out;
+}
+
+function decodeEntities(t) {
+  return t.replace(/&(amp|lt|gt|quot|#39|apos|nbsp);/g, (_, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", apos: "'", nbsp: ' ' }[e]));
+}
+
+function tagCountries(items, trip) {
+  return items.map(it => {
+    if (!it.country) {
+      // For a flight or train from A to B, directions go to A, so A decides the map app.
+      const from = s => (/ to /i.test(s || '') ? s.split(/ to /i)[0] : s || '');
+      const moving = it.type === 'flight' || it.type === 'train';
+      const text = moving ? [from(it.place) || from(it.title)].join(' ') : [it.title, it.place, it.address].join(' ');
+      const c = guessItemCountry(text, trip.country || '');
+      if (c && c !== trip.country) it.country = c;
+    }
+    return it;
+  });
+}
+
 // Returns {items, format} where format says how it was read.
 export function parsePlan(text, trip) {
+  text = decodeEntities(text);
+  const r = parseInner(text, trip);
+  r.items = tagCountries(r.items, trip);
+  return r;
+}
+
+function parseInner(text, trip) {
+  if (BLOCK_HEAD.test(text) && /:\s/.test(text)) {
+    const items = parseBlocks(text, trip);
+    if (items.length) return { items, format: 'blocks' };
+  }
   const json = tryJson(text);
   if (json) return { items: json.map(o => normItem(o || {}, trip)).filter(Boolean), format: 'json' };
   return { items: parseText(text, trip), format: 'text' };
