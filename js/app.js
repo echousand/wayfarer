@@ -8,7 +8,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 let view = $('#view');
 const PALETTES = ['sage', 'blush', 'lavender', 'sky', 'butter', 'peach'];
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 
 /* ================= Theme ================= */
 const darkMQ = matchMedia('(prefers-color-scheme: dark)');
@@ -197,6 +197,7 @@ function bindTripForm(trip) {
 function tripTabs(trip, on) {
   return `<div class="segmented">
     <a href="#/trip/${trip.id}" class="${on === 'plan' ? 'on' : ''}">Itinerary</a>
+    <a href="#/trip/${trip.id}/notes" class="${on === 'notes' ? 'on' : ''}">Notes${(trip.notes || []).length ? ` · ${trip.notes.length}` : ''}</a>
     <a href="#/trip/${trip.id}/packing" class="${on === 'pack' ? 'on' : ''}">Packing${trip.packing.length ? ` · ${packPct(trip)}%` : ''}</a>
   </div>`;
 }
@@ -226,7 +227,7 @@ function viewTrip(trip) {
     const checkouts = stays.filter(h => h.endDate === d).map(h => ({ ...h, title: `Check out: ${h.title}`, time: h.endTime || '', _checkout: true }));
     if (checkouts.length) { const lead = list.filter(it => it.type === 'home' && /leave/i.test(it.title)); list = [...lead, ...checkouts, ...list.filter(it => !lead.includes(it))]; }
     const sleeping = stays.filter(h => h.date <= d && h.endDate > d && h.date !== d);
-    const stayLine = sleeping.length ? `<div class="muted small" style="padding:0 4px 8px">${icon('hotel')} Staying at ${esc(sleeping.map(h => h.title).join(' and '))}</div>` : '';
+    const stayLine = sleeping.length ? `<div class="muted small stay">${icon('hotel', 'inl')} Staying at ${esc(sleeping.map(h => h.title).join(' and '))}</div>` : '';
     const n = daysBetween(trip.startDate || d, d) + 1;
     return `<section class="day" id="d-${d}">
       <div class="day-head"><span class="d">${n >= 1 && isDate(trip.startDate) ? `Day ${n}` : fmtDay(d)}</span><span class="w">${esc(fmtDayLong(d))}</span>
@@ -515,6 +516,69 @@ function undoImport(trip, importId) {
   toast(`Removed ${rec.count} imported items`);
 }
 
+/* ---------- Notes ---------- */
+function viewTripNotes(trip) {
+  const notes = [...(trip.notes || [])].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.updatedAt - a.updatedAt);
+  return `
+    <div class="topbar">${backLink('#/', 'Trips')}<a class="icon-btn" href="#/trip/${trip.id}/edit" aria-label="Edit trip">${icon('edit')}</a></div>
+    ${tripHero(trip)}
+    ${tripTabs(trip, 'notes')}
+    <div class="row-btns"><button class="btn" data-act="new-note">${icon('plus')} New note</button></div>
+    ${notes.length ? notes.map(n => `<a class="card note-card" href="#/trip/${trip.id}/notes/${n.id}">
+        <div class="name">${n.pinned ? '<span class="pill" style="margin-right:6px">Pinned</span>' : ''}${esc(n.title || 'Untitled')}</div>
+        ${n.body ? `<div class="preview">${esc(n.body.slice(0, 220))}</div>` : ''}
+        <div class="muted small" style="margin-top:6px">Edited ${esc(new Date(n.updatedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }))}</div>
+      </a>`).join('')
+    : `<div class="empty"><div class="big">No notes yet</div><p>Keep anything that isn't a timed plan here: emergency contacts, hotel Wi-Fi, visa details, ideas for free time.</p></div>`}`;
+}
+
+function viewNote(trip, n) {
+  return `
+    <div class="topbar">${backLink(`#/trip/${trip.id}/notes`, 'Notes')}<span class="muted small" id="note-saved">Saved</span></div>
+    <input class="input note-title" id="note-title" value="${esc(n.title)}" placeholder="Title" aria-label="Title">
+    <textarea class="input note-body" id="note-body" placeholder="Write anything…" aria-label="Note">${esc(n.body)}</textarea>
+    <div class="row-btns">
+      <button class="btn secondary" data-act="pin-note">${n.pinned ? 'Unpin' : 'Pin to top'}</button>
+      <button class="btn secondary" data-act="copy-note">${icon('copy')} Copy</button>
+      <button class="btn danger" data-act="del-note">Delete</button>
+    </div>`;
+}
+
+function bindNotes(trip, n) {
+  view.addEventListener('click', e => {
+    const a = e.target.closest('[data-act]'); if (!a) return;
+    const act = a.dataset.act;
+    if (act === 'new-note') {
+      const note = { id: uid(), title: '', body: '', pinned: false, updatedAt: Date.now() };
+      (trip.notes ||= []).push(note); S.save();
+      location.hash = `#/trip/${trip.id}/notes/${note.id}`;
+      setTimeout(() => $('#note-title')?.focus(), 50);
+    }
+    if (!n) return;
+    if (act === 'pin-note') { n.pinned = !n.pinned; S.save(); render(); }
+    if (act === 'copy-note') copyText(`${n.title}\n\n${n.body}`.trim(), 'Note copied');
+    if (act === 'del-note') {
+      const copy = { ...n };
+      trip.notes = trip.notes.filter(x => x.id !== n.id); S.save();
+      location.hash = `#/trip/${trip.id}/notes`;
+      toast('Note deleted', { label: 'Undo', run: () => { trip.notes.push(copy); S.save(); render(); } });
+    }
+  });
+  if (!n) return;
+  let timer;
+  const status = $('#note-saved');
+  const saveSoon = () => {
+    status.textContent = 'Saving…';
+    clearTimeout(timer);
+    timer = setTimeout(() => { n.title = $('#note-title').value; n.body = $('#note-body').value; n.updatedAt = Date.now(); S.save(); status.textContent = 'Saved'; }, 400);
+  };
+  $('#note-title').addEventListener('input', saveSoon);
+  $('#note-body').addEventListener('input', saveSoon);
+  // grow the text box with its content
+  const grow = el => { el.style.height = 'auto'; el.style.height = Math.max(280, el.scrollHeight + 4) + 'px'; };
+  const body = $('#note-body'); grow(body); body.addEventListener('input', () => grow(body));
+}
+
 /* ---------- Packing ---------- */
 function sectionsFor(trip) {
   const names = [...trip.travelers];
@@ -717,6 +781,11 @@ function render() {
     if (!trip) html = notFound();
     else if (!parts[2]) { html = viewTrip(trip); bind = () => bindCommon(trip); }
     else if (parts[2] === 'edit') { html = tripForm(trip); bind = () => bindTripForm(trip); }
+    else if (parts[2] === 'notes' && !parts[3]) { html = viewTripNotes(trip); bind = () => bindNotes(trip, null); }
+    else if (parts[2] === 'notes') {
+      const n = (trip.notes || []).find(x => x.id === parts[3]);
+      html = n ? viewNote(trip, n) : notFound(); bind = n && (() => bindNotes(trip, n));
+    }
     else if (parts[2] === 'packing') { html = viewTripPacking(trip); bind = () => bindTripPacking(trip); tab = 'trips'; }
     else if (parts[2] === 'import') { if (importDraft && importDraft.tripId !== trip.id) importDraft = null; html = viewImport(trip); bind = () => bindImport(trip); }
     else if (parts[2] === 'item') {

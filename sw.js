@@ -1,5 +1,5 @@
 // Offline support: keep a copy of the whole app on the phone.
-const VERSION = 'wayfarer-v1.1.0';
+const VERSION = 'wayfarer-v1.2.0';
 const FILES = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
   'js/app.js', 'js/store.js', 'js/util.js', 'js/icons.js', 'js/maps.js', 'js/importer.js', 'js/packing.js',

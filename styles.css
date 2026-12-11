@@ -266,3 +266,17 @@ details.card summary { cursor: pointer; font-weight: 600; }
 .kv dd { margin: 0; word-break: break-word; }
 .mono { font-family: ui-monospace, Menlo, monospace; }
 .hidden { display: none !important; }
+
+/* inline icons inside text */
+svg.inl { width: 16px; height: 16px; stroke: currentColor; vertical-align: -3px; margin-right: 4px; }
+.stay { padding: 0 4px 8px; }
+/* any icon without a size of its own stays small */
+#view svg:not([width]):not([class]) { width: 20px; height: 20px; stroke: currentColor; }
+
+/* Notes */
+.note-card { display: block; text-decoration: none; }
+.note-card .name { font-weight: 650; font-size: 17px; }
+.note-card .preview { color: var(--ink-2); font-size: 14px; margin-top: 4px; white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.note-title { font-size: 22px; font-weight: 700; border: 0; background: transparent; padding: 8px 2px; }
+.note-title:focus, .note-body:focus { outline: none; }
+.note-body { min-height: 280px; border: 0; background: var(--surface); border-radius: var(--radius); padding: 14px; line-height: 1.5; margin-top: 6px; }

@@ -57,6 +57,7 @@ export function createTrip(data) {
     travelers: data.travelers || [],
     items: [],
     packing: [],
+    notes: [],
     imports: [],
     createdAt: Date.now(),
   };
