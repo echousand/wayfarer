@@ -8,7 +8,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 let view = $('#view');
 const PALETTES = ['sage', 'blush', 'lavender', 'sky', 'butter', 'peach'];
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 
 /* ================= Theme ================= */
 const darkMQ = matchMedia('(prefers-color-scheme: dark)');
@@ -310,6 +310,7 @@ function viewItem(trip, it) {
   const rows = [
     ['When', [fmtDayLong(it.date), fmtTime(it.time)].filter(Boolean).join(' · ') || 'Not scheduled'],
     ['Until', it.endTime || it.endDate ? [it.endDate && it.endDate !== it.date ? fmtDayLong(it.endDate) : '', fmtTime(it.endTime)].filter(Boolean).join(' · ') : ''],
+    ['Time zone', it.tz && it.tz !== trip.timezone ? `${it.tz.split('/').pop().replace(/_/g, ' ')} time` : ''],
     ['Place', it.place], ['Address', it.address], ['Local address', it.localAddress],
     ['Confirmation', it.confirmation], ['Who', it.who], ['Notes', it.notes],
   ].filter(r => r[1]);
@@ -373,9 +374,11 @@ function viewNow() {
   }
 
   // current trip
-  const startMin = it => minutesUntil(now, it.date, it.time || '00:00');
+  // each item counts in its own local time (a Dallas departure uses Dallas time)
+  const nowFor = it => (it.tz && it.tz !== trip.timezone ? nowIn(it.tz) : now);
+  const startMin = it => minutesUntil(nowFor(it), it.date, it.time || '00:00');
   const endMin = it => {
-    if (isTime(it.endTime)) return minutesUntil(now, it.endDate || it.date, it.endTime);
+    if (isTime(it.endTime)) return minutesUntil(nowFor(it), it.endDate || it.date, it.endTime);
     return startMin(it) + (it.type === 'hotel' ? 30 : 60);
   };
   const happening = timed.filter(it => isTime(it.time) && startMin(it) <= 0 && endMin(it) > 0).pop();
@@ -442,10 +445,15 @@ function viewImport(trip) {
 function viewReview(trip) {
   const d = importDraft;
   const temp = d.items.map(x => ({ ...x, id: x._id }));
-  const clashes = S.findClashes([...trip.items, ...temp.filter(x => x._keep)]);
+  let clashes = S.findClashes([...trip.items, ...temp.filter(x => x._keep)]);
   const kept = d.items.filter(x => x._keep).length;
+  const existing = trip.items.filter(i => i.type !== 'home').length;
+  const range = planRange(d.items.filter(x => x._keep));
+  const datesNote = range && (range.start !== trip.startDate || range.end !== trip.endDate) ? ` and changes the dates to ${fmtRange(range.start, range.end)}` : '';
+  const clashSet = d.replace ? S.findClashes([...trip.items.filter(i => i.type === 'home'), ...temp.filter(x => x._keep)]) : null;
   const groups = {};
   d.items.forEach(x => (groups[x.date || ''] ||= []).push(x));
+  if (clashSet) clashes = clashSet;
   const order = Object.keys(groups).sort((a, b) => (a || '0').localeCompare(b || '0'));
   return `
     <div class="topbar"><button class="back" style="background:none;border:0;cursor:pointer" data-act="cancel-review">${icon('back')}<span>Edit text</span></button></div>
@@ -463,7 +471,11 @@ function viewReview(trip) {
           </div>
         </div>
       </div>`).join('')}</div>`).join('')}
-    ${d.items.length ? `<button class="btn block" data-act="approve" ${kept ? '' : 'disabled'}>Approve ${kept} item${kept === 1 ? '' : 's'}</button>` : ''}
+    ${d.items.length && existing ? `<label class="card" style="display:flex;gap:12px;align-items:flex-start;cursor:pointer">
+        <button type="button" class="check ${d.replace ? 'on' : ''}" data-act="toggle-replace" aria-label="Replace current itinerary">${icon('check')}</button>
+        <span><b>Replace the current itinerary</b><br><span class="muted small">Removes the ${existing} items already in this trip${datesNote}. Notes and packing stay. You can undo this.</span></span>
+      </label>` : ''}
+    ${d.items.length ? `<button class="btn block" data-act="approve" ${kept ? '' : 'disabled'}>${d.replace ? 'Replace with' : 'Approve'} ${kept} item${kept === 1 ? '' : 's'}</button>` : ''}
     <div class="row-btns" style="justify-content:center"><button class="btn ghost" data-act="cancel-review">Back</button></div>`;
 }
 
@@ -481,22 +493,36 @@ function bindImport(trip) {
       const text = $('#paste').value.trim();
       if (!text) { toast('Paste the AI answer first'); return; }
       const { items, format } = parsePlan(text, trip);
-      importDraft = { tripId: trip.id, kind: importDraft?.kind || 'plan', text, format, items: items.map(x => ({ ...x, _id: uid(), _keep: true })) };
+      // a long plan pasted into a trip that already has one is most likely a new version of it
+      const looksLikeFullPlan = items.length >= 10 && trip.items.some(i => i.type !== 'home');
+      importDraft = { tripId: trip.id, kind: importDraft?.kind || 'plan', text, format, replace: looksLikeFullPlan, items: items.map(x => ({ ...x, _id: uid(), _keep: true })) };
       render(); window.scrollTo(0, 0);
     }
     if (act === 'cancel-review') { const text = importDraft.text; importDraft = { tripId: trip.id, kind: importDraft.kind }; render(); $('#paste').value = text || ''; }
+    if (act === 'toggle-replace') { importDraft.replace = !importDraft.replace; render(); return; }
     if (act === 'toggle-draft') { const x = importDraft.items.find(i => i._id === a.dataset.id); x._keep = !x._keep; render(); }
     if (act === 'approve') {
       const keep = importDraft.items.filter(x => x._keep);
       const ids = [];
+      let removed = [], oldDates = null;
+      if (importDraft.replace) {
+        removed = trip.items.filter(i => i.type !== 'home');
+        oldDates = { startDate: trip.startDate, endDate: trip.endDate, homes: trip.items.filter(i => i.type === 'home').map(h => ({ id: h.id, date: h.date })) };
+        trip.items = trip.items.filter(i => i.type === 'home');
+        const range = planRange(keep);
+        if (range) {
+          trip.startDate = range.start; trip.endDate = range.end;
+          trip.items.forEach(h => { h.date = /leave/i.test(h.title) ? range.start : range.end; });
+        }
+      }
       keep.forEach(({ _id, _keep, ...x }) => { const id = uid(); ids.push(id); trip.items.push({ ...x, id }); });
       trip.imports = trip.imports || [];
-      const rec = { id: uid(), at: Date.now(), count: ids.length, itemIds: ids };
+      const rec = { id: uid(), at: Date.now(), count: ids.length, itemIds: ids, removed, oldDates };
       trip.imports.push(rec);
       S.save();
       importDraft = null;
       location.hash = `#/trip/${trip.id}`;
-      toast(`Added ${ids.length} items`, { label: 'Undo', run: () => undoImport(trip, rec.id) });
+      toast(removed.length ? `Itinerary replaced (${ids.length} items)` : `Added ${ids.length} items`, { label: 'Undo', run: () => undoImport(trip, rec.id) });
     }
     if (act === 'undo-import') { undoImport(trip, a.dataset.id); render(); }
   });
@@ -507,13 +533,25 @@ function bindImport(trip) {
   if (importDraft?.text && !importDraft.items && $('#paste')) $('#paste').value = importDraft.text;
 }
 
+// First and last day a set of plan items covers.
+function planRange(items) {
+  const starts = items.map(i => i.date).filter(isDate).sort();
+  const ends = items.map(i => i.endDate || i.date).filter(isDate).sort();
+  return starts.length ? { start: starts[0], end: ends.at(-1) } : null;
+}
+
 function undoImport(trip, importId) {
   const rec = (trip.imports || []).find(r => r.id === importId); if (!rec) return;
   const ids = new Set(rec.itemIds);
   trip.items = trip.items.filter(i => !ids.has(i.id));
+  if (rec.removed?.length) trip.items.push(...rec.removed);
+  if (rec.oldDates) {
+    trip.startDate = rec.oldDates.startDate; trip.endDate = rec.oldDates.endDate;
+    rec.oldDates.homes.forEach(h => { const it = trip.items.find(i => i.id === h.id); if (it) it.date = h.date; });
+  }
   trip.imports = trip.imports.filter(r => r.id !== importId);
   S.save();
-  toast(`Removed ${rec.count} imported items`);
+  toast(rec.removed?.length ? 'Restored the previous itinerary' : `Removed ${rec.count} imported items`);
 }
 
 /* ---------- Notes ---------- */

@@ -96,13 +96,15 @@ export function findClashes(items) {
     const s = toMin(i.time);
     let e = isTime(i.endTime) && (!i.endDate || i.endDate === i.date) ? toMin(i.endTime) : s + 60;
     if (i.type === 'hotel') e = s + 30; // check-in is a moment, not a block
-    return [s, Math.max(e, s + 1)];
+    if (i.type === 'flight' && !isTime(i.endTime)) e = s; // a departure or landing is a moment
+    return [s, e];
   };
   for (let a = 0; a < timed.length; a++) for (let b = a + 1; b < timed.length; b++) {
     const A = timed[a], B = timed[b];
     if (A.date !== B.date) continue;
     const [as, ae] = span(A), [bs, be] = span(B);
-    if (as < be && bs < ae) { out.add(A.id); out.add(B.id); }
+    const overlap = (as === ae || bs === be) ? (as === ae ? as > bs && as < be : bs > as && bs < ae) : (as < be && bs < ae);
+    if (overlap) { out.add(A.id); out.add(B.id); }
   }
   return out;
 }

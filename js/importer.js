@@ -67,11 +67,12 @@ export function normDate(v, trip) {
 
 export function guessType(text) {
   const s = text.toLowerCase();
-  if (/\b(flight|fly|flies|airport|depart|departs|departure|boarding|airline|landing|lands at|pvg|pek|pkx)\b/.test(s)) return 'flight';
+  if (/\b(flight|fly|flies|airport|depart|departs|departure|boarding|airline|landing|lands at|land at|in flight|layover|pvg|pek|pkx)\b/.test(s)) return 'flight';
   if (/\b(train|rail|metro|subway|bullet|maglev)\b/.test(s)) return 'train';
+  if (/\b(drive|road trip|taxi|didi|uber|rental car|car rental|transfer|transit|travel from|van ride)\b/.test(s)) return 'drive';
   if (/\b(hotel|check[ -]?in|check[ -]?out|airbnb|hostel|resort|stay)\b/.test(s)) return 'hotel';
   if (/\b(breakfast|lunch|dinner|brunch|restaurant|cafe|café|coffee|eat|food|dumpling|tea house|bar)\b/.test(s)) return 'food';
-  if (/\b(drive|car|road|taxi|didi|uber|rental|pick[ -]?up)\b/.test(s)) return 'drive';
+  if (/\b(car|pick[ -]?up)\b/.test(s)) return 'drive';
   return 'activity';
 }
 
@@ -121,25 +122,90 @@ function tryJson(text) {
   return null;
 }
 
-const VAGUE = /^(morning|afternoon|evening|night|late night|early morning|midday|lunch ?time|all day)\b\s*[:\-–—]?\s*/i;
-const TIME_LEAD = /^(\d{1,2}(?:[:.]\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)?)(?:\s*[-–—to]+\s*(\d{1,2}(?:[:.]\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)?))?\s*[:\-–—|)]?\s+/i;
+const PERIOD = '(?:early |late )?(?:morning|afternoon|evening|night|midday|lunch ?time|all day)';
+const VAGUE = new RegExp(`^(${PERIOD}(?:\\s*(?:\\/|or|and|to|-)\\s*${PERIOD})?)\\b\\s*[:\\-–—]?\\s*`, 'i');
+const T = '\\d{1,2}(?:[:.]\\d{2})?\\s*(?:a\\.?m\\.?|p\\.?m\\.?)?';
+const TIME_LEAD = new RegExp(`^(${T})(?:\\s*(?:-|–|—|to)\\s*(${T}))?\\s*[:\\-–—|)]?\\s+`, 'i');
+const ZERO_WIDTH = /[​-‍⁠﻿]/g;
+const TZ_NAME = /\b((?:America|Asia|Europe|Africa|Australia|Pacific|Atlantic|Indian)\/[A-Za-z_]+)/;
+const AIRPORTS = {
+  DFW: 'Dallas Fort Worth International Airport', HKG: 'Hong Kong International Airport',
+  PEK: 'Beijing Capital International Airport', PKX: 'Beijing Daxing International Airport',
+  SHA: 'Shanghai Hongqiao International Airport', PVG: 'Shanghai Pudong International Airport',
+  CGO: 'Zhengzhou Xinzheng International Airport', CAN: 'Guangzhou Baiyun International Airport',
+  SZX: "Shenzhen Bao'an International Airport", TPE: 'Taiwan Taoyuan International Airport',
+  NRT: 'Narita International Airport', HND: 'Haneda Airport', ICN: 'Incheon International Airport',
+  LAX: 'Los Angeles International Airport', SFO: 'San Francisco International Airport', IAH: 'George Bush Intercontinental Airport',
+  ORD: "O'Hare International Airport", JFK: 'John F. Kennedy International Airport', SEA: 'Seattle-Tacoma International Airport',
+};
+
+// "Thu, Apr 8, 2027 (America/Chicago)" -> {date, tz}; null if the line is not just a date.
+function headingDate(line, trip) {
+  const tz = (line.match(TZ_NAME) || [])[1] || '';
+  const core = line.replace(/\(.*\)\s*$/, '').replace(/^(mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s*/i, '').replace(/[:\s]+$/, '').trim();
+  if (!core || core.length > 22) return null;
+  if (!/^([a-z]{3,9}\.?\s+\d{1,2}(st|nd|rd|th)?(,?\s*\d{4})?|\d{4}-\d{1,2}-\d{1,2})$/i.test(core)) return null;
+  const date = normDate(core, trip);
+  return date ? { date, tz } : null;
+}
+
+// "Beijing (Apr 10–13, 2027 — Asia/Shanghai, GMT+8)": a section title, not a plan item.
+function isSectionHeading(line) {
+  if (line.length > 100) return false;
+  return /\((?:[^()]*\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}\s*[–-]\s*(?:[a-z]{3,9}\.?\s+)?\d{1,2}\b[^()]*)\)\s*:?$/i.test(line);
+}
+
+function shapeItem(line, base) {
+  const notes = [];
+  let text = line.replace(/\s*\((?:America|Asia|Europe|Africa|Australia|Pacific|Atlantic)\/[A-Za-z_]+\)/g, '').replace(/\s+/g, ' ').trim().replace(/\.$/, '');
+  // a booking code like (2I7YO6): letters and digits, 5 to 8 long
+  let confirmation = '';
+  text = text.replace(/\s*\(([A-Z0-9]{5,8})\)/g, (m, c) => (/\d/.test(c) && /[A-Z]/.test(c) && !confirmation ? (confirmation = c, '') : m));
+  // trailing explanation in brackets goes to notes
+  const tail = text.match(/^(.{8,}?)\s*\(([^()]{12,})\)\s*([,.;].*)?$/);
+  if (tail) { text = tail[1] + (tail[3] ? tail[3] : ''); notes.push(tail[2]); }
+  let title = text, more = '';
+  const split = text.match(/^(.{6,80}?)(?:\s+[–—-]\s+|:\s+|\.\s+)(.+)$/);
+  if (split) { title = split[1]; more = split[2]; }
+  if (title.length > 72) {
+    const cut = title.slice(14).search(/, | — | – /);
+    if (cut >= 0) { more = [title.slice(14 + cut + 2).trim(), more].filter(Boolean).join(' · '); title = title.slice(0, 14 + cut); }
+  }
+  const type = guessType(text);
+  let place = '';
+  if (type === 'flight' || /airport/i.test(text)) {
+    const code = [...text.matchAll(/\b([A-Z]{3})\b/g)].map(m => m[1]).find(c => AIRPORTS[c]);
+    if (code && AIRPORTS[code]) place = `${AIRPORTS[code]} (${code})`;
+  }
+  return {
+    type, title: title.replace(/[.:,]$/, '').trim(), ...base, endDate: '', place, address: '', localAddress: '', confirmation,
+    notes: [base.notes, more, ...notes].filter(Boolean).join(' · '),
+  };
+}
 
 function parseText(text, trip) {
   const out = [];
-  let date = '';
-  for (let raw of text.split(/\r?\n/)) {
-    let line = raw.replace(/\*\*/g, '').replace(/^\s*(?:[#>*\-•·]+\s*|\d+[.)]\s+)/, '').trim();
+  let date = '', tz = '';
+  const lines = text.replace(ZERO_WIDTH, '').split(/\r?\n/).map(raw => raw
+    .replace(/\*\*/g, '')
+    .replace(/^\s*(?:[#>*\-•·]+\s*|\d+[.)]\s+)/, '')
+    // "16:05 (GMT+8) – 17:50 (CDT)" -> "16:05 – 17:50"
+    .replace(/(\d{1,2}[:.]\d{2})\s*\((?:GMT|UTC)?\s*[+-]?\d{0,2}[A-Z]{0,4}\)/g, '$1')
+    .trim());
+  // If the plan has dated headings, anything before the first one is a summary, not plan items.
+  const firstHead = lines.findIndex(l => headingDate(l, trip) || /^day\s*\d{1,3}\b/i.test(l));
+  for (let i = Math.max(firstHead, 0); i < lines.length; i++) {
+    let line = lines[i];
     if (!line) continue;
-    // "Day 2" / "Day 2 – Shanghai" / "Day 2 (June 4):"
     const dayHead = line.match(/^day\s*(\d{1,3})\b\s*[:\-–—(,]?\s*(.*)$/i);
     if (dayHead) {
       const fromParen = normDate(dayHead[2], trip);
       date = fromParen || (isDate(trip.startDate) ? addDays(trip.startDate, +dayHead[1] - 1) : '');
       continue;
     }
-    // A line that is only a date heading
-    const onlyDate = normDate(line.replace(/^(mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s*/i, '').replace(/[:\-–—].*$/, ''), trip);
-    if (onlyDate && line.length <= 32) { date = onlyDate; continue; }
+    const head = headingDate(line, trip);
+    if (head) { date = head.date; if (head.tz) tz = head.tz; continue; }
+    if (isSectionHeading(line)) { const z = (line.match(TZ_NAME) || [])[1]; if (z) tz = z; continue; }
 
     let time = '', endTime = '', notes = '';
     const v = line.match(VAGUE);
@@ -147,13 +213,9 @@ function parseText(text, trip) {
     const t = line.match(TIME_LEAD);
     if (t && normTime(t[1])) { time = normTime(t[1]); endTime = normTime(t[2]); line = line.slice(t[0].length); }
     if (!line) continue;
-    let title = line, more = '';
-    const split = line.match(/^(.{6,80}?)(?:\s+[–—-]\s+|:\s+|\.\s+)(.+)$/);
-    if (split) { title = split[1]; more = split[2]; }
-    out.push({
-      type: guessType(line), title: title.replace(/[.:]$/, ''), date, time, endDate: '', endTime,
-      place: '', address: '', localAddress: '', confirmation: '', notes: [notes, more].filter(Boolean).join(' · '),
-    });
+    const item = shapeItem(line, { date, time, endTime, notes });
+    if (tz) item.tz = tz;
+    out.push(item);
   }
   return out;
 }
@@ -215,7 +277,7 @@ function tagCountries(items, trip) {
       // For a flight or train from A to B, directions go to A, so A decides the map app.
       const from = s => (/ to /i.test(s || '') ? s.split(/ to /i)[0] : s || '');
       const moving = it.type === 'flight' || it.type === 'train';
-      const text = moving ? [from(it.place) || from(it.title)].join(' ') : [it.title, it.place, it.address].join(' ');
+      const text = moving ? (it.place && /airport/i.test(it.place) ? it.place : from(it.place) || from(it.title)) : [it.title, it.place, it.address, it.notes].join(' ');
       const c = guessItemCountry(text, trip.country || '');
       if (c && c !== trip.country) it.country = c;
     }
@@ -225,7 +287,7 @@ function tagCountries(items, trip) {
 
 // Returns {items, format} where format says how it was read.
 export function parsePlan(text, trip) {
-  text = decodeEntities(text);
+  text = decodeEntities(text).replace(ZERO_WIDTH, '');
   const r = parseInner(text, trip);
   r.items = tagCountries(r.items, trip);
   return r;
