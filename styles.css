@@ -280,3 +280,24 @@ svg.inl { width: 16px; height: 16px; stroke: currentColor; vertical-align: -3px;
 .note-title { font-size: 22px; font-weight: 700; border: 0; background: transparent; padding: 8px 2px; }
 .note-title:focus, .note-body:focus { outline: none; }
 .note-body { min-height: 280px; border: 0; background: var(--surface); border-radius: var(--radius); padding: 14px; line-height: 1.5; margin-top: 6px; }
+
+/* ---------- Family sharing ---------- */
+.edit-btn { min-height: 36px; }
+.stop-notes .label { font-size: 13px; font-weight: 600; color: var(--ink-2); margin-bottom: 6px; }
+.stop-notes .body, .note-read { white-space: normal; line-height: 1.5; }
+.byline { margin: -4px 4px 12px; }
+.sync-line { margin: 0 4px 10px; }
+.family .member { gap: 10px; align-items: center; }
+.family .member.invited .avatar { background: var(--surface-2); color: var(--ink-3); border: 1px dashed var(--line); }
+.avatar { width: 34px; height: 34px; border-radius: 50%; flex: none; display: flex; align-items: center; justify-content: center;
+  background: var(--soft); color: var(--deep); font-weight: 600; overflow: hidden; }
+.avatar img { width: 100%; height: 100%; object-fit: cover; }
+.role-select { width: auto; min-height: 36px; padding: 4px 8px; font-size: 14px; }
+.family .add-row .role-select { max-width: 45%; }
+.google-btn { display: flex; gap: 10px; align-items: center; justify-content: center; }
+.google-btn svg { background: #fff; border-radius: 50%; padding: 2px; width: 22px; height: 22px; }
+.who-packed { margin-top: 2px; text-decoration: none; }
+.check[disabled] { opacity: .7; cursor: default; }
+.changes summary { font-weight: 600; cursor: pointer; }
+.changes .li { text-decoration: none; color: inherit; }
+.family-banner .row-btns { gap: 8px; }

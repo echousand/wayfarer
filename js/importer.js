@@ -4,7 +4,7 @@ import { countryName, guessItemCountry } from './maps.js';
 export const TYPES = ['flight', 'drive', 'train', 'hotel', 'food', 'activity', 'other'];
 export const TYPE_LABEL = { flight: 'Flight', drive: 'Drive', train: 'Train', hotel: 'Stay', food: 'Food', activity: 'Activity', other: 'Other', home: 'Home' };
 
-const FIELDS = `date (YYYY-MM-DD), time (HH:MM, 24-hour, or "" if unknown), endDate (YYYY-MM-DD or ""), endTime (HH:MM or ""), type (one of: flight, drive, train, hotel, food, activity, other), title (short), place (name of the place), address (full street address), localAddress (the address in the local language and script, for example Chinese characters in China, or ""), confirmation (booking or confirmation code, or ""), notes (short, or "")`;
+const FIELDS = `date (YYYY-MM-DD, or "" if the exact date is not known), day (trip day number: 1, 2, 3...), time (HH:MM, 24-hour, or "" if unknown), endDate (YYYY-MM-DD or ""), endTime (HH:MM or ""), type (one of: flight, drive, train, hotel, food, activity, other), title (short), place (name of the place), address (full street address), localAddress (the address in the local language and script, for example Chinese characters in China, or ""), confirmation (booking or confirmation code, or ""), notes (short, or "")`;
 
 export function planPrompt(trip) {
   const where = [trip.destination, countryName(trip.country)].filter(Boolean).join(', ');
@@ -14,7 +14,7 @@ Trip: ${trip.name}${where ? ` (${where})` : ''}${isDate(trip.startDate) ? `, ${t
 Reply with ONLY a JSON array in one code block. One object per plan item, with these keys:
 ${FIELDS}.
 
-Rules: use local times at the destination. If the plan says "Day 1", Day 1 is ${isDate(trip.startDate) ? trip.startDate : 'the first day of the trip'}. If a time is vague (like "morning"), leave time empty and put the word in notes. Do not invent bookings or confirmation codes.
+Rules: use local times at the destination. ${isDate(trip.startDate) ? `If the plan says "Day 1", Day 1 is ${trip.startDate}.` : 'Exact dates are not set yet, so leave date empty and fill in day.'} If a time is vague (like "morning"), leave time empty and put the word in notes. Do not invent bookings or confirmation codes.
 
 PLAN:
 [paste your plan here]`;
@@ -77,27 +77,44 @@ export function guessType(text) {
 }
 
 function normType(t, text) {
-  const s = String(t || '').toLowerCase();
+  const s = String(t || '').toLowerCase().trim();
   if (TYPES.includes(s)) return s;
-  const map = { lodging: 'hotel', accommodation: 'hotel', stay: 'hotel', restaurant: 'food', meal: 'food', dining: 'food', car: 'drive', transport: 'drive', transit: 'train', sightseeing: 'activity', tour: 'activity' };
+  const map = {
+    lodging: 'hotel', accommodation: 'hotel', stay: 'hotel', 'check-in': 'hotel', checkin: 'hotel',
+    restaurant: 'food', meal: 'food', dining: 'food', 'food & drink': 'food', 'food and drink': 'food', breakfast: 'food', lunch: 'food', dinner: 'food',
+    car: 'drive', transport: 'drive', transportation: 'drive', taxi: 'drive', 'car rental': 'drive', rideshare: 'drive', transfer: 'drive',
+    transit: 'train', rail: 'train', subway: 'train', metro: 'train', bus: 'drive', ferry: 'other',
+    sightseeing: 'activity', tour: 'activity', attraction: 'activity', shopping: 'activity', sight: 'activity', excursion: 'activity', event: 'activity',
+    admin: 'other', 'docs & logistics': 'other', logistics: 'other', documents: 'other', note: 'other',
+    air: 'flight', plane: 'flight', airline: 'flight',
+  };
   return map[s] || guessType(text);
 }
 
+// "Day 3", 3 or "3" -> 3
+const dayNum = v => { const m = String(v ?? '').trim().match(/^(?:day\s*)?(\d{1,3})$/i); return m ? +m[1] : 0; };
+
 function normItem(o, trip) {
-  const title = String(o.title || o.name || o.activity || o.place || '').trim();
+  if (typeof o === 'string') o = { title: o };
+  const title = String(o.title || o.name || o.activity || o.event || o.summary || o.place || o.location || '').trim();
   if (!title) return null;
+  const n = dayNum(o.day ?? o.dayNumber ?? o.day_number);
+  const date = normDate(o.date || o.startDate || o.start_date, trip) || (n && isDate(trip.startDate) ? addDays(trip.startDate, n - 1) : normDate(o.day, trip));
+  const day = date ? 0 : n;
+  const place = o.place || o.location || o.venue || '';
   return {
-    type: normType(o.type || o.category, `${title} ${o.notes || ''}`),
+    type: normType(o.type || o.category || o.kind, `${title} ${o.notes || o.description || ''}`),
     title,
-    date: normDate(o.date || o.day, trip),
-    time: normTime(o.time || o.start || o.startTime),
+    date,
+    ...(day ? { day } : {}),
+    time: normTime(o.time || o.start || o.startTime || o.start_time),
     endDate: normDate(o.endDate, trip),
-    endTime: normTime(o.endTime || o.end),
-    place: String(o.place || o.location || '').trim(),
-    address: String(o.address || '').trim(),
+    endTime: normTime(o.endTime || o.end || o.end_time),
+    place: String(typeof place === 'object' ? place.name || '' : place).trim(),
+    address: String(o.address || (typeof place === 'object' ? place.address || '' : '')).trim(),
     localAddress: String(o.localAddress || o.local_address || '').trim(),
     confirmation: String(o.confirmation || o.confirmationCode || '').trim(),
-    notes: String(o.notes || o.description || '').trim(),
+    notes: [o.notes, o.description, o.details, o.tips].filter(v => typeof v === 'string' && v.trim()).map(v => v.trim()).join(' · '),
     ...(o.country ? { country: String(o.country).toUpperCase() } : {}),
   };
 }
@@ -113,11 +130,41 @@ function tryJson(text) {
   if (c >= 0 && d > c) candidates.push(body.slice(c, d + 1));
   for (const cand of candidates) {
     try {
-      const v = JSON.parse(cand);
-      if (Array.isArray(v)) return v;
-      if (v && Array.isArray(v.items)) return v.items;
-      if (v && typeof v === 'object' && (v.title || v.name)) return [v];
+      const items = flattenPlan(JSON.parse(cand));
+      if (items && items.length) return items;
     } catch { /* try next */ }
+  }
+  return null;
+}
+
+// AI tools shape itineraries many ways. Accept the common ones:
+//   [ {...}, ... ]                                   a flat list of items
+//   { items | stops | events | activities | itinerary: [...] }
+//   { days: [ { day: 1, date, items | activities | stops | schedule: [...] } ] }
+//   { trip: { ... any of the above ... } }
+const LIST_KEYS = ['items', 'stops', 'events', 'activities', 'schedule', 'plan', 'itinerary', 'itineraryItems', 'entries', 'segments', 'bookings'];
+const DAY_KEYS = ['days', 'itinerary', 'dailyPlans', 'daily_plan', 'plan'];
+function flattenPlan(v, inherited = {}) {
+  if (Array.isArray(v)) {
+    const out = [];
+    for (const x of v) {
+      if (x && typeof x === 'object' && !Array.isArray(x) && LIST_KEYS.some(k => Array.isArray(x[k]))) {
+        // a day: { day: 2, date: ..., activities: [...] }
+        const key = LIST_KEYS.find(k => Array.isArray(x[k]));
+        const ctx = { ...inherited };
+        if (x.date) ctx.date = x.date;
+        if (x.day !== undefined || x.dayNumber !== undefined) ctx.day = x.day ?? x.dayNumber;
+        out.push(...flattenPlan(x[key], ctx));
+      } else if (x && typeof x === 'object') out.push({ ...inherited, ...x });
+      else if (typeof x === 'string' && x.trim()) out.push({ ...inherited, title: x.trim() });
+    }
+    return out;
+  }
+  if (v && typeof v === 'object') {
+    if (v.kind === 'wayfarer-trip' && v.trip) return v.trip.items || [];
+    if (v.trip && typeof v.trip === 'object') return flattenPlan(v.trip, inherited);
+    for (const k of [...DAY_KEYS, ...LIST_KEYS]) if (Array.isArray(v[k])) return flattenPlan(v[k], inherited);
+    if (v.title || v.name) return [{ ...inherited, ...v }];
   }
   return null;
 }
@@ -185,7 +232,7 @@ function shapeItem(line, base) {
 
 function parseText(text, trip) {
   const out = [];
-  let date = '', tz = '';
+  let date = '', tz = '', dayN = 0;
   const lines = text.replace(ZERO_WIDTH, '').split(/\r?\n/).map(raw => raw
     .replace(/\*\*/g, '')
     .replace(/^\s*(?:[#>*\-•·]+\s*|\d+[.)]\s+)/, '')
@@ -201,10 +248,11 @@ function parseText(text, trip) {
     if (dayHead) {
       const fromParen = normDate(dayHead[2], trip);
       date = fromParen || (isDate(trip.startDate) ? addDays(trip.startDate, +dayHead[1] - 1) : '');
+      dayN = date ? 0 : +dayHead[1];
       continue;
     }
     const head = headingDate(line, trip);
-    if (head) { date = head.date; if (head.tz) tz = head.tz; continue; }
+    if (head) { date = head.date; dayN = 0; if (head.tz) tz = head.tz; continue; }
     if (isSectionHeading(line)) { const z = (line.match(TZ_NAME) || [])[1]; if (z) tz = z; continue; }
 
     let time = '', endTime = '', notes = '';
@@ -215,6 +263,7 @@ function parseText(text, trip) {
     if (!line) continue;
     const item = shapeItem(line, { date, time, endTime, notes });
     if (tz) item.tz = tz;
+    if (dayN && !item.date) item.day = dayN;
     out.push(item);
   }
   return out;

@@ -1,0 +1,70 @@
+rules_version = '2';
+
+// Wayfarer family sharing. Everyone in a family sees the same trips.
+//   owner  - edits everything, deletes trips, invites people and sets their roles
+//   editor - adds and edits trips, itinerary, notes, packing and templates
+//   viewer - can only look
+service cloud.firestore {
+  match /databases/{db}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function myEmail() { return request.auth.token.email.lower(); }
+    function family(fid) { return get(/databases/$(db)/documents/families/$(fid)).data; }
+    function roleIn(fid) { return family(fid).roles[request.auth.uid]; }
+    function isMember(fid) { return signedIn() && request.auth.uid in family(fid).memberUids; }
+    function canEdit(fid) { return isMember(fid) && roleIn(fid) in ['owner', 'editor']; }
+    function isOwner(fid) { return isMember(fid) && roleIn(fid) == 'owner'; }
+    function validRoles(d) {
+      return d.memberUids.toSet() == d.roles.keys().toSet()
+        && d.roles.values().toSet().hasOnly(['owner', 'editor', 'viewer'])
+        && d.invites.values().toSet().hasOnly(['owner', 'editor', 'viewer'])
+        && d.inviteEmails.toSet() == d.invites.keys().toSet();
+    }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+
+    match /families/{fid} {
+      // Members see their family. Someone who was invited can see the invite so they can accept it.
+      allow read: if signedIn() && (request.auth.uid in resource.data.memberUids
+                                    || myEmail() in resource.data.inviteEmails);
+
+      // Starting a new family: you are its only member and its owner.
+      allow create: if signedIn()
+        && request.resource.data.memberUids == [request.auth.uid]
+        && request.resource.data.roles[request.auth.uid] == 'owner'
+        && validRoles(request.resource.data);
+
+      allow update: if signedIn() && validRoles(request.resource.data) && (
+        // The owner manages the family, but can't remove or demote themselves by accident.
+        (resource.data.roles[request.auth.uid] == 'owner'
+          && request.resource.data.roles[request.auth.uid] == 'owner')
+        ||
+        // Accepting an invite: add yourself with exactly the role you were invited with.
+        (request.auth.token.email_verified == true
+          && myEmail() in resource.data.inviteEmails
+          && !(request.auth.uid in resource.data.memberUids)
+          && changed().hasOnly(['roles', 'memberUids', 'members', 'invites', 'inviteEmails'])
+          && request.resource.data.roles.diff(resource.data.roles).affectedKeys().hasOnly([request.auth.uid])
+          && request.resource.data.roles[request.auth.uid] == resource.data.invites[myEmail()]
+          && request.resource.data.members.diff(resource.data.members).affectedKeys().hasOnly([request.auth.uid])
+          && !(myEmail() in request.resource.data.inviteEmails))
+        ||
+        // Any member can update their own name and photo.
+        (request.auth.uid in resource.data.memberUids
+          && changed().hasOnly(['members'])
+          && request.resource.data.members.diff(resource.data.members).affectedKeys().hasOnly([request.auth.uid]))
+      );
+
+      allow delete: if false;
+
+      // Trips, itinerary items, notes, packing items and templates.
+      match /{col}/{id} {
+        allow read: if isMember(fid);
+        allow create, update: if col in ['trips', 'entries', 'templates']
+          && canEdit(fid)
+          && request.resource.data.updatedBy.uid == request.auth.uid;
+        allow delete: if col in ['entries', 'templates'] && canEdit(fid)
+          || col == 'trips' && isOwner(fid);
+      }
+    }
+  }
+}
