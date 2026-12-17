@@ -5,8 +5,8 @@
 // Example:
 // export const firebaseConfig = {
 //   apiKey: 'AIza...',
-//   authDomain: 'wayfarer-family.web.app',
-//   projectId: 'wayfarer-family',
+//   authDomain: 'little-legs-travel.web.app',
+//   projectId: 'little-legs-travel',
 //   appId: '1:1234567890:web:abc123',
 // };
 export const firebaseConfig = null;

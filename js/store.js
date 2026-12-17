@@ -290,5 +290,5 @@ export function importFile(text) {
     save();
     return { type: 'all', count: data.trips.length };
   }
-  throw new Error('This file is not a Wayfarer backup or trip.');
+  throw new Error('This file is not a Little Legs Travel backup or trip.');
 }

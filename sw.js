@@ -1,5 +1,5 @@
 // Offline support: keep a copy of the whole app on the phone.
-const VERSION = 'wayfarer-v2.0.0';
+const VERSION = 'wayfarer-v2.0.1';
 const SDK_CACHE = 'wayfarer-firebase-sdk';
 const FILES = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',

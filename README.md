@@ -1,4 +1,4 @@
-# Wayfarer
+# Little Legs Travel
 
 Our family's trip organizer: a free web app that installs to the iPhone Home Screen and works offline.
 
@@ -17,12 +17,12 @@ No build step: plain HTML, CSS and JavaScript. To try it locally run `python3 -m
 
 ## Turn on family sharing
 
-Family sharing uses Firebase (Google's free app backend) for Google sign-in and the shared database. Without it, Wayfarer still works on one phone. Setting it up takes about 15 minutes, once.
+Family sharing uses Firebase (Google's free app backend) for Google sign-in and the shared database. Without it, the app still works on one phone. Setting it up takes about 15 minutes, once.
 
-1. Go to https://console.firebase.google.com, click **Create a project**, and name it, for example `wayfarer-family`. You can turn off Google Analytics.
+1. Go to https://console.firebase.google.com, click **Create a project**, and name it, for example `little-legs-travel`. You can turn off Google Analytics.
 2. **Authentication** > **Get started** > **Sign-in method** > **Google** > Enable > Save.
 3. **Firestore Database** > **Create database** > pick a location near you > **Start in production mode**.
-4. **Project settings** (gear icon) > **Your apps** > the **</>** (Web) button. Name it `Wayfarer`, tick **Also set up Firebase Hosting**, and register. Copy the `firebaseConfig` it shows.
+4. **Project settings** (gear icon) > **Your apps** > the **</>** (Web) button. Name it `Little Legs Travel`, tick **Also set up Firebase Hosting**, and register. Copy the `firebaseConfig` it shows.
 5. Paste that config into `js/cloud-config.js`, replacing `export const firebaseConfig = null;`. Set `authDomain` to your Hosting address (`<project-id>.web.app`) so sign-in works from the Home Screen app on iPhone.
 6. On a computer with Node.js, from this folder:
    ```

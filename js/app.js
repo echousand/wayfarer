@@ -660,8 +660,8 @@ function bindImport(trip) {
   $('#plan-file')?.addEventListener('change', async e => {
     const file = e.target.files[0]; if (!file) return;
     const text = await file.text();
-    // A trip file sent from Wayfarer goes through the normal trip import instead.
-    if (/"kind"\s*:\s*"wayfarer-trip"/.test(text.slice(0, 200))) { toast('That is a whole Wayfarer trip. Open it from Settings > Import.'); return; }
+    // A trip file sent from this app goes through the normal trip import instead.
+    if (/"kind"\s*:\s*"wayfarer-trip"/.test(text.slice(0, 200))) { toast('That is a whole trip file. Open it from Settings > Import.'); return; }
     $('#paste').value = text;
     view.querySelector('[data-act="read"]').click();
   });
@@ -922,12 +922,12 @@ function viewSettings() {
       <button class="btn secondary block" data-act="backup">Download a backup</button>
     </div>
     <h3>About</h3>
-    <div class="card small muted">Wayfarer ${APP_VERSION} · ${S.state.trips.length} trips${S.session.user ? ' in your family' : ' on this device'}${navigator.onLine ? '' : ' · offline'}</div>`;
+    <div class="card small muted">Little Legs Travel ${APP_VERSION} · ${S.state.trips.length} trips${S.session.user ? ' in your family' : ' on this device'}${navigator.onLine ? '' : ' · offline'}</div>`;
 }
 
 function familySettings() {
   const st = S.session.status;
-  if (st === 'off') return `<div class="card"><p style="margin-top:0">Family sharing is not turned on for this copy of Wayfarer yet. Once it is, everyone signs in with Google and sees the same trips.</p>
+  if (st === 'off') return `<div class="card"><p style="margin-top:0">Family sharing is not turned on for this copy of the app yet. Once it is, everyone signs in with Google and sees the same trips.</p>
     <p class="small muted" style="margin-bottom:0">Until then, open a trip and tap <b>Send this trip to family</b>. They save the file and import it below.</p></div>`;
   if (st === 'signed-out' || st === 'removed') return `<div class="card"><p style="margin-top:0">Sign in with Google so the whole family sees the same trips. Owners can invite others to edit or just view, and every change shows who made it.</p>
     ${st === 'removed' ? '<p class="small" style="color:var(--danger)">You were removed from your family. Ask the owner to invite you again.</p>' : ''}
@@ -1028,7 +1028,7 @@ async function shareTrip(trip) {
   const text = S.exportTrip(trip);
   const file = new File([text], name, { type: 'application/json' });
   if (navigator.canShare?.({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: trip.name, text: `Our trip: ${trip.name}. Open Wayfarer > Settings > Import to add it.` }); return; }
+    try { await navigator.share({ files: [file], title: trip.name, text: `Our trip: ${trip.name}. Open Little Legs Travel > Settings > Import to add it.` }); return; }
     catch (e) { if (e.name === 'AbortError') return; }
   }
   downloadFile(name, text);
