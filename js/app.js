@@ -945,6 +945,7 @@ function familySettings() {
   return `<div class="card family">
     ${owner ? `<label class="field"><span>Family name</span><input class="input" id="fam-name" value="${esc(f.name)}"></label>` : `<div style="font-weight:600;font-size:17px">${esc(f.name)}</div>`}
     <div class="muted small" style="margin-bottom:10px">Signed in as ${esc(me.email)} · ${esc(Cloud.ROLE_LABEL[S.session.role] || '')}</div>
+    ${members.length === 1 && !invites.length ? `<div class="banner small">Joining someone else's family? Ask them to invite <b>${esc(me.email)}</b> exactly, then reopen the app. You'll move into their family automatically.</div>` : ''}
     <div class="list">${members.map(m => `<div class="li member">
       <div class="avatar">${m.photo ? `<img src="${esc(m.photo)}" alt="" referrerpolicy="no-referrer">` : esc((m.name || m.email || '?')[0].toUpperCase())}</div>
       <div class="grow">${esc(m.name || m.email)}${m.uid === me.uid ? ' <span class="muted small">(you)</span>' : ''}<div class="muted small">${esc(m.email || '')}</div></div>

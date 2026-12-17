@@ -54,7 +54,9 @@ service cloud.firestore {
           && request.resource.data.members.diff(resource.data.members).affectedKeys().hasOnly([request.auth.uid]))
       );
 
-      allow delete: if false;
+      // A family of one (someone who signed in before being invited elsewhere) can be removed by its owner.
+      allow delete: if signedIn() && resource.data.memberUids == [request.auth.uid]
+        && resource.data.roles[request.auth.uid] == 'owner';
 
       // Trips, itinerary items, notes, packing items and templates.
       match /{col}/{id} {

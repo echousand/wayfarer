@@ -117,9 +117,27 @@ async function onUser(u) {
   const { fs, db } = fb;
   const families = fs.collection(db, 'families');
   let fam = null, how = 'member';
-  const mine = await fs.getDocs(fs.query(families, fs.where('memberUids', 'array-contains', u.uid), fs.limit(1)));
-  if (!mine.empty) fam = { id: mine.docs[0].id, data: mine.docs[0].data() };
-  if (!fam && email) { fam = await claimInvite(email); if (fam) how = 'joined'; }
+  const mine = await fs.getDocs(fs.query(families, fs.where('memberUids', 'array-contains', u.uid)));
+  // If you somehow ended up in more than one, use the one with the most people.
+  const list = mine.docs.map(d => ({ id: d.id, data: d.data() })).sort((a, b) => b.data.memberUids.length - a.data.memberUids.length);
+  fam = list[0] || null;
+  let abandon = null;
+  if (email) {
+    // Someone who signed in before they were invited got a family of their own.
+    // If that family is just them, an invite moves them into the family that invited them.
+    const soloOwner = fam && fam.data.memberUids.length === 1 && fam.data.roles[u.uid] === 'owner';
+    if (!fam || soloOwner) {
+      const joined = await claimInvite(email);
+      if (joined) {
+        if (fam) {
+          const oldTrips = await fs.getDocs(fs.query(fs.collection(db, 'families', fam.id, 'trips'), fs.limit(1)));
+          // Trips already on this phone come along to the new family; only then is the old one safe to remove.
+          if (oldTrips.empty || S.state.cloudFamilyId === fam.id) abandon = fam.id;
+        }
+        fam = joined; how = 'joined';
+      }
+    }
+  }
   if (!fam) { fam = await createFamily(); how = 'created'; }
 
   famId = fam.id;
@@ -141,6 +159,7 @@ async function onUser(u) {
   }
   await flush();
   listen();
+  if (abandon) fs.deleteDoc(fs.doc(db, 'families', abandon)).catch(e => console.warn('Could not remove the old family', e));
 }
 
 async function createFamily() {
