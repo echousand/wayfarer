@@ -579,7 +579,8 @@ function viewReview(trip) {
   return `
     <div class="topbar"><button class="back" style="background:none;border:0;cursor:pointer" data-act="cancel-review">${icon('back')}<span>Edit text</span></button></div>
     <h1>Review</h1>
-    <p class="sub">${d.items.length ? `Found ${d.items.length} items${d.format === 'text' ? ' (read from plain text, so check the times)' : d.format === 'blocks' ? ' from the TripIt-style plan' : ''}. Untick anything you don't want, and fix dates or times.` : 'Nothing could be read from that text. Go back and try the AI prompt.'}</p>
+    <p class="sub">${d.items.length ? `Found ${d.items.length} items${d.format === 'text' ? ' (read from plain text, so check the times)' : d.format === 'blocks' ? ' from the TripIt-style plan' : ''}. Untick anything you don't want, and fix dates or times.` : d.format.startsWith('json') ? 'This looks like JSON, but no complete items could be read from it. Ask the AI to "send the whole JSON again in one code block" and paste that.' : 'Nothing could be read from that text. Go back and try the AI prompt.'}</p>
+    ${d.format === 'json-partial' && d.items.length ? `<div class="banner">The AI's answer looks cut off, so only the complete items were read. Ask it to "continue the JSON" and import the rest the same way.</div>` : ''}
     ${order.map(date => `<h3>${esc(glabel(date))}</h3><div class="list">
       ${groups[date].map(x => `<div class="li draft">
         <button class="check ${x._keep ? 'on' : ''}" data-act="toggle-draft" data-id="${x._id}" aria-label="Keep">${icon('check')}</button>

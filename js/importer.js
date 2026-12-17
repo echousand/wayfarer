@@ -120,19 +120,69 @@ function normItem(o, trip) {
 }
 
 /* ---------- Parsing ---------- */
+// Fix what breaks JSON when it is copied from a chat or a phone: curly quotes, trailing commas,
+// comments, and "..." placeholders.
+function repairJson(t) {
+  return t
+    .replace(/[\u201C\u201D\u201E\u201F\u2033]/g, '"').replace(/[\u2018\u2019\u201A\u201B\u2032]/g, "'")
+    .replace(/^\s*\/\/.*$/gm, '')
+    .replace(/,\s*\.\.\.\s*(?=[\]}])/g, '').replace(/^\s*\.\.\.\s*,?\s*$/gm, '')
+    .replace(/,(\s*[\]}])/g, '$1');
+}
+
+// Every {...} in the text, read on its own. Used when the whole thing will not parse
+// (most often because the AI's answer was cut off), so the complete items still come through.
+function salvageObjects(t) {
+  const out = [];
+  const stack = [];
+  let inStr = false, esc = false;
+  for (let i = 0; i < t.length; i++) {
+    const ch = t[i];
+    if (inStr) { if (esc) esc = false; else if (ch === '\\') esc = true; else if (ch === '"') inStr = false; continue; }
+    if (ch === '"') inStr = true;
+    else if (ch === '{') stack.push(i);
+    else if (ch === '}' && stack.length) {
+      const start = stack.pop();
+      try {
+        const o = JSON.parse(repairJson(t.slice(start, i + 1)));
+        const isItem = o && (o.title || o.name || o.activity || o.event) && !LIST_KEYS.some(k => Array.isArray(o[k]));
+        if (isItem) {
+          // pick up the day or date of the day this item sits in, if it was written before the item
+          const before = t.slice(0, start);
+          const day = [...before.matchAll(/"(?:day|dayNumber)"\s*:\s*"?(?:day\s*)?(\d{1,3})"?/gi)].pop();
+          const date = [...before.matchAll(/"date"\s*:\s*"(\d{4}-\d{2}-\d{2})"/g)].pop();
+          const ctx = {};
+          if (stack.length && day && day.index > (stack.at(-1) ?? 0)) ctx.day = +day[1];
+          if (stack.length && date && date.index > (stack.at(-1) ?? 0)) ctx.date = date[1];
+          out.push({ ...ctx, ...o });
+        }
+      } catch { /* not a complete object */ }
+    }
+  }
+  return out;
+}
+
+export const looksLikeJson = text => /^\s*(```(?:json)?\s*)?[\[{]/i.test(text);
+
 function tryJson(text) {
   const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const body = (fenced ? fenced[1] : text).trim();
+  // An answer that was cut off has an opening ``` but no closing one.
+  const body = (fenced ? fenced[1] : text.replace(/^\s*```(?:json)?/i, '')).trim();
   const candidates = [body];
   const a = body.indexOf('['), b = body.lastIndexOf(']');
   if (a >= 0 && b > a) candidates.push(body.slice(a, b + 1));
   const c = body.indexOf('{'), d = body.lastIndexOf('}');
   if (c >= 0 && d > c) candidates.push(body.slice(c, d + 1));
-  for (const cand of candidates) {
+  for (const cand of [...candidates, ...candidates.map(repairJson)]) {
     try {
       const items = flattenPlan(JSON.parse(cand));
-      if (items && items.length) return items;
+      if (items && items.length) return { items, complete: !(/^[\[{]/.test(body) && !/[\]}]\s*$/.test(body)) };
     } catch { /* try next */ }
+  }
+  if (looksLikeJson(body) || /"(title|name)"\s*:/.test(body)) {
+    const items = salvageObjects(body);
+    if (items.length) return { items, complete: false };
+    return { items: [], complete: false };
   }
   return null;
 }
@@ -348,7 +398,8 @@ function parseInner(text, trip) {
     if (items.length) return { items, format: 'blocks' };
   }
   const json = tryJson(text);
-  if (json) return { items: json.map(o => normItem(o || {}, trip)).filter(Boolean), format: 'json' };
+  // JSON is never read line by line: that turns every "key": value into an item.
+  if (json) return { items: json.items.map(o => normItem(o || {}, trip)).filter(Boolean), format: json.complete ? 'json' : 'json-partial' };
   return { items: parseText(text, trip), format: 'text' };
 }
 
