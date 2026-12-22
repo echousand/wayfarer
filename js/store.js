@@ -1,4 +1,4 @@
-import { uid, isDate, isTime, toMin, deviceTz } from './util.js';
+import { uid, isDate, isTime, toMin, deviceTz, addDays } from './util.js';
 import { DEFAULT_TEMPLATES } from './packing.js';
 
 const KEY = 'wayfarer.v1';
@@ -10,6 +10,10 @@ function blank() {
     settings: { theme: 'sage', mode: 'auto', me: '' },
     trips: [],
     templates: DEFAULT_TEMPLATES.map(t => ({ ...t, id: uid(), items: t.items.map(i => ({ ...i })) })),
+    // Set once this phone's trips live in a shared family space (see sync.js).
+    cloudFamilyId: '',
+    // Changes made while the cloud was not reachable yet: keys from flatten().
+    pending: { upserts: [], deletes: [] },
     updatedAt: Date.now(),
   };
 }
@@ -28,12 +32,86 @@ function load() {
 
 export const state = load();
 
-export function save() {
+/* ---------- Who is using the app, and what they may do ---------- */
+// Filled in by sync.js when someone signs in with Google.
+export const session = { user: null, role: '', family: null, status: 'local' };
+export function me() {
+  if (session.user) return { uid: session.user.uid, name: session.user.name };
+  return { uid: 'local', name: state.settings.me || 'Me' };
+}
+export const canEdit = () => !session.user || session.role === 'owner' || session.role === 'editor';
+export const isOwner = () => !session.user || session.role === 'owner';
+
+/* ---------- Change tracking ----------
+   Every trip, itinerary item, note, packing item and template is an "entity".
+   On each save we compare entities with how they looked at the last save. Anything new or
+   changed is stamped with who changed it and when, and handed to the cloud sync. */
+const META = ['createdBy', 'createdAt', 'updatedBy', 'updatedAt'];
+const LOCAL_ONLY = ['items', 'notes', 'packing', 'imports'];
+const strip = (o, drop) => { const c = {}; for (const k in o) if (!drop.includes(k)) c[k] = o[k]; return c; };
+
+// Map of key -> {col, id, obj, data}. Keys look like "trips/<id>", "entries/<id>", "templates/<id>".
+export function flatten() {
+  const out = new Map();
+  for (const t of state.trips) {
+    out.set(`trips/${t.id}`, { col: 'trips', id: t.id, obj: t, data: strip(t, LOCAL_ONLY) });
+    for (const [kind, list] of [['item', t.items], ['note', t.notes || []], ['pack', t.packing]]) {
+      for (const x of list) out.set(`entries/${x.id}`, { col: 'entries', id: x.id, obj: x, data: { ...x, kind, tripId: t.id } });
+    }
+  }
+  for (const t of state.templates) out.set(`templates/${t.id}`, { col: 'templates', id: t.id, obj: t, data: { ...t } });
+  return out;
+}
+const fingerprint = data => JSON.stringify(strip(data, META));
+let last = new Map(); // key -> fingerprint at the last save or cloud update
+export function rememberAll() { last = new Map([...flatten()].map(([k, e]) => [k, fingerprint(e.data)])); }
+
+let onLocalChange = null; // set by sync.js: ({upserts, deletes}) => void
+export const setLocalChangeHandler = fn => { onLocalChange = fn; };
+
+function trackChanges() {
+  const now = flatten();
+  const who = me(), at = Date.now();
+  const upserts = [], deletes = [];
+  for (const [k, e] of now) {
+    const fp = fingerprint(e.data);
+    if (last.get(k) === fp) continue;
+    if (!e.obj.createdBy) { e.obj.createdBy = who; e.obj.createdAt = at; }
+    e.obj.updatedBy = who; e.obj.updatedAt = at;
+    upserts.push(k);
+  }
+  for (const k of last.keys()) if (!now.has(k)) deletes.push(k);
+  last = new Map([...now].map(([k, e]) => [k, fingerprint(e.data)]));
+  return { upserts, deletes };
+}
+
+export function persist() {
   state.updatedAt = Date.now();
-  localStorage.setItem(KEY, JSON.stringify(state));
-  listeners.forEach(fn => fn());
+  try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { console.warn('Could not save', e); }
+}
+
+export function save() {
+  const changes = trackChanges();
+  if (state.cloudFamilyId && (changes.upserts.length || changes.deletes.length)) {
+    const p = state.pending;
+    p.upserts = [...new Set([...p.upserts, ...changes.upserts])];
+    p.deletes = [...new Set([...p.deletes.filter(k => !changes.upserts.includes(k)), ...changes.deletes])];
+    p.upserts = p.upserts.filter(k => !changes.deletes.includes(k));
+  }
+  persist();
+  if (onLocalChange) onLocalChange();
+  listeners.forEach(fn => fn('local'));
+}
+// Used by sync.js after the family's data changed on another phone.
+export function saveFromCloud() {
+  rememberAll();
+  persist();
+  listeners.forEach(fn => fn('cloud'));
 }
 export const onChange = fn => listeners.add(fn);
+// Tell the screens something changed that is not trip data (sign-in, family members, roles).
+export const notify = (kind = 'session') => listeners.forEach(fn => fn(kind));
+rememberAll();
 
 // Ask the browser to keep our data even when storage is low.
 export function requestPersistence() {
@@ -53,12 +131,16 @@ export function createTrip(data) {
     timezone: data.timezone || deviceTz(),
     startDate: data.startDate || '',
     endDate: data.endDate || data.startDate || '',
+    // While planning: 'YYYY-MM' or 'YYYY' instead of exact dates, and roughly how many days.
+    roughDate: data.startDate ? '' : (data.roughDate || ''),
+    roughDays: data.startDate ? '' : (data.roughDays || ''),
     color: data.color || 'sage',
     travelers: data.travelers || [],
     items: [],
     packing: [],
     notes: [],
     imports: [],
+    templateIds: [],
     createdAt: Date.now(),
   };
   if (isDate(trip.startDate)) {
@@ -68,6 +150,21 @@ export function createTrip(data) {
   state.trips.push(trip);
   save();
   return trip;
+}
+
+// When a trip gets exact dates, items planned as "Day 3" get a real date,
+// and the trip gets its "Leave home" and "Arrive home" bookends.
+export function settleDays(trip) {
+  if (!isDate(trip.startDate)) return;
+  for (const it of trip.items) {
+    if (!isDate(it.date) && +it.day >= 1) it.date = addDays(trip.startDate, +it.day - 1);
+    if (isDate(it.date)) delete it.day;
+  }
+  if (!trip.items.some(i => i.type === 'home')) {
+    trip.items.push({ id: uid(), type: 'home', title: 'Leave home', date: trip.startDate, time: '' });
+    trip.items.push({ id: uid(), type: 'home', title: 'Arrive home', date: trip.endDate || trip.startDate, time: '' });
+  }
+  trip.roughDate = ''; trip.roughDays = '';
 }
 
 export function updateTrip(trip, data) { Object.assign(trip, data); save(); }
@@ -113,20 +210,65 @@ export function findClashes(items) {
 export function addPacking(trip, text, section = 'Shared') {
   trip.packing.push({ id: uid(), text, section, done: false }); save();
 }
-export function applyTemplate(trip, tpl) {
-  const have = new Set(trip.packing.map(p => p.text.toLowerCase() + '|' + p.section));
+// Adds a template's items to a trip, skipping anything already on the list. Returns how many were added.
+// The trip remembers the template, so later changes to the template can be pulled in with syncTemplates.
+export function applyTemplate(trip, tpl, { remember = true, quiet = false } = {}) {
+  const have = new Set(trip.packing.map(p => p.text.trim().toLowerCase() + '|' + p.section));
+  let added = 0;
   for (const it of tpl.items) {
     const sections = it.section === 'Each person' ? (trip.travelers.length ? trip.travelers : ['Me']) : [it.section || 'Shared'];
     for (const section of sections) {
-      const k = it.text.toLowerCase() + '|' + section;
-      if (!have.has(k)) { trip.packing.push({ id: uid(), text: it.text, section, done: false }); have.add(k); }
+      const k = it.text.trim().toLowerCase() + '|' + section;
+      if (!have.has(k)) { trip.packing.push({ id: uid(), text: it.text, section, done: false }); have.add(k); added++; }
     }
   }
+  if (remember) { trip.templateIds ||= []; if (!trip.templateIds.includes(tpl.id)) trip.templateIds.push(tpl.id); }
+  if (!quiet) save();
+  return added;
+}
+export function syncTemplates(trip) {
+  let added = 0;
+  for (const id of trip.templateIds || []) {
+    const tpl = state.templates.find(t => t.id === id);
+    if (tpl) added += applyTemplate(trip, tpl, { quiet: true });
+  }
+  trip.templateIds = (trip.templateIds || []).filter(id => state.templates.some(t => t.id === id));
   save();
+  return added;
+}
+
+// A trip's list as template items. An item every traveler has becomes "Each person";
+// an item only some travelers have stays with those people.
+export function listAsTemplateItems(trip) {
+  const people = trip.travelers;
+  const byText = new Map();
+  for (const p of trip.packing) {
+    const k = p.text.trim().toLowerCase();
+    if (!byText.has(k)) byText.set(k, { text: p.text.trim(), sections: new Set() });
+    byText.get(k).sections.add(p.section);
+  }
+  const out = [];
+  for (const { text, sections } of byText.values()) {
+    const everyone = people.length > 0 && people.every(n => sections.has(n));
+    if (everyone) out.push({ text, section: 'Each person' });
+    for (const sec of sections) if (!(everyone && people.includes(sec))) out.push({ text, section: sec });
+  }
+  return out;
+}
+// Adds items to a template, skipping ones it already has. Returns how many were added.
+export function mergeIntoTemplate(tpl, items) {
+  const have = new Set(tpl.items.map(i => i.text.trim().toLowerCase() + '|' + i.section));
+  let added = 0;
+  for (const i of items) {
+    const k = i.text.trim().toLowerCase() + '|' + i.section;
+    if (!have.has(k)) { tpl.items.push({ text: i.text, section: i.section }); have.add(k); added++; }
+  }
+  save();
+  return added;
 }
 
 /* ---------- Backup ---------- */
-export function exportAll() { return JSON.stringify(state, null, 2); }
+export function exportAll() { return JSON.stringify({ ...state, cloudFamilyId: '', pending: { upserts: [], deletes: [] } }, null, 2); }
 export function exportTrip(trip) { return JSON.stringify({ kind: 'wayfarer-trip', version: 1, trip }, null, 2); }
 
 export function importFile(text) {
@@ -139,9 +281,14 @@ export function importFile(text) {
     return { type: 'trip', trip: incoming, replaced: i >= 0 };
   }
   if (Array.isArray(data.trips)) {
-    Object.assign(state, { ...blank(), ...data });
+    if (session.user) { // signed in: add the backup's trips to the family instead of replacing everything
+      for (const t of data.trips) { const i = state.trips.findIndex(x => x.id === t.id); if (i >= 0) state.trips[i] = t; else state.trips.push(t); }
+      save();
+      return { type: 'all', count: data.trips.length };
+    }
+    Object.assign(state, { ...blank(), ...data, cloudFamilyId: '', pending: { upserts: [], deletes: [] } });
     save();
     return { type: 'all', count: data.trips.length };
   }
-  throw new Error('This file is not a Wayfarer backup or trip.');
+  throw new Error('This file is not a Little Legs Travel backup or trip.');
 }
