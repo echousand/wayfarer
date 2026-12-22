@@ -4,6 +4,7 @@
     "public": ".",
     "ignore": ["firebase.json", "firestore.rules", ".firebaserc", "README.md", "**/.*", "**/node_modules/**", "tests/**"],
     "headers": [
+      { "source": "**", "headers": [{ "key": "X-Robots-Tag", "value": "noindex, nofollow" }] },
       { "source": "sw.js", "headers": [{ "key": "Cache-Control", "value": "no-cache" }] }
     ]
   },

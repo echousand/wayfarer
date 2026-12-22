@@ -9,7 +9,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 let view = $('#view');
 const PALETTES = ['sage', 'blush', 'lavender', 'sky', 'butter', 'peach'];
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.1.0';
 
 /* ================= Theme ================= */
 const darkMQ = matchMedia('(prefers-color-scheme: dark)');
@@ -137,10 +137,7 @@ function viewTrips() {
 
 function familyBanner() {
   const st = S.session.status;
-  if (st === 'signed-out' && !localStorage.getItem('wayfarer.hideFamily')) return `<div class="banner family-banner"><b>Plan together.</b> Sign in with Google so the whole family sees the same trips, and everyone can see who changed what.
-    <div class="row-btns" style="margin-top:8px"><button class="btn small" data-act="sign-in">Sign in with Google</button><button class="btn ghost small" data-act="hide-family">Not now</button></div></div>`;
   if (st === 'connecting') return `<div class="muted small sync-line">Connecting to your family…</div>`;
-  if (st === 'removed') return `<div class="banner">You're no longer part of that family's trips. Ask the owner to invite you again.</div>`;
   if (S.session.joinedNote) { const n = S.session.joinedNote; S.session.joinedNote = ''; return `<div class="banner">${esc(n)}.</div>`; }
   return viewOnly();
 }
@@ -930,10 +927,6 @@ function familySettings() {
   const st = S.session.status;
   if (st === 'off') return `<div class="card"><p style="margin-top:0">Family sharing is not turned on for this copy of the app yet. Once it is, everyone signs in with Google and sees the same trips.</p>
     <p class="small muted" style="margin-bottom:0">Until then, open a trip and tap <b>Send this trip to family</b>. They save the file and import it below.</p></div>`;
-  if (st === 'signed-out' || st === 'removed') return `<div class="card"><p style="margin-top:0">Sign in with Google so the whole family sees the same trips. Owners can invite others to edit or just view, and every change shows who made it.</p>
-    ${st === 'removed' ? '<p class="small" style="color:var(--danger)">You were removed from your family. Ask the owner to invite you again.</p>' : ''}
-    <button class="btn block google-btn" data-act="sign-in">${googleMark()} Sign in with Google</button>
-    ${S.state.trips.length ? `<p class="small muted" style="margin-bottom:0">The ${S.state.trips.length} trip${S.state.trips.length === 1 ? '' : 's'} on this phone will be added to your family.</p>` : ''}</div>`;
   if (st === 'connecting' && !S.session.family) return `<div class="card muted">Connecting to your family…</div>`;
   if ((st === 'error' || st === 'offline') && !S.session.family) return `<div class="card"><p style="margin-top:0">${st === 'offline' ? 'You are offline. Your family will sync when you are back online.' : 'Could not reach family sharing right now.'}</p><button class="btn secondary block" data-act="retry-cloud">Try again</button></div>`;
   const f = S.session.family, me = S.session.user, owner = S.isOwner();
@@ -977,8 +970,7 @@ function bindSettings() {
     if (m) { e.preventDefault(); S.state.settings.mode = m.dataset.mode; S.save(); applyTheme(); render(); }
     const a = e.target.closest('[data-act]'); if (!a) return;
     const act = a.dataset.act;
-    if (act === 'backup') downloadFile(`wayfarer-backup-${new Date().toISOString().slice(0, 10)}.json`, S.exportAll());
-    if (act === 'sign-in') Cloud.signIn();
+    if (act === 'backup') downloadBackup();
     if (act === 'retry-cloud') location.reload();
     if (act === 'sign-out') confirmSheet('Sign out? Your family\'s trips stay saved online. This phone forgets them until you sign in again.', 'Sign out', () => Cloud.signOut());
     if (act === 'remove-member') {
@@ -1025,6 +1017,8 @@ function downloadFile(name, text) {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 
+const downloadBackup = () => downloadFile(`wayfarer-backup-${new Date().toISOString().slice(0, 10)}.json`, S.exportAll());
+
 async function shareTrip(trip) {
   const name = `${trip.name.replace(/[^\w\- ]+/g, '').trim() || 'trip'}.json`;
   const text = S.exportTrip(trip);
@@ -1050,6 +1044,41 @@ function confirmSheet(message, okLabel, onOk) {
   return true;
 }
 
+/* ================= Login screen ================= */
+// All anyone sees until they are signed in and in the family (see isLocked in sync.js).
+function viewLogin() {
+  const st = S.session.status, me = S.session.user;
+  const signIn = `<button class="btn block google-btn" data-act="sign-in">${googleMark()} Sign in with Google</button>`;
+  const again = '<button class="btn block" data-act="check-again">Try again</button>';
+  const signOut = '<button class="btn ghost block" data-act="sign-out">Sign out</button>';
+  let body;
+  if (st === 'signed-out') body = signIn;
+  else if (st === 'denied' || st === 'removed') body = `<h2>${st === 'removed' ? 'You no longer have access' : 'Access denied'}</h2>
+    <p>This app is private. ${me ? `<b>${esc(me.email)}</b> is not on the family's list.` : ''} If you should have access, ask the owner to invite that exact email.</p>
+    ${again}${signOut}`;
+  else if (st === 'offline') body = `<p>You're offline. Connect to the internet to sign in.</p>${again}`;
+  else if (st === 'error') body = `<p>Something went wrong while signing you in.</p>${again}${me ? signOut : ''}`;
+  else return '<div class="login" role="status"><p class="muted">Loading…</p></div>';
+  const n = S.state.trips.length; // only trips that never joined a family are still here
+  return `<div class="login">
+    <img src="icons/icon-192.png" width="88" height="88" alt="">
+    <h1>Little Legs Travel</h1>
+    ${body}
+    ${n ? `<p class="small muted">${n} trip${n === 1 ? ' is' : 's are'} saved only on this phone. ${n === 1 ? 'It moves' : 'They move'} into your family's trips when you sign in with an invited account.</p>
+    <button class="btn ghost small" data-act="backup">Download a copy</button>` : ''}
+  </div>`;
+}
+
+function bindLogin() {
+  view.addEventListener('click', e => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'sign-in') Cloud.signIn();
+    if (act === 'check-again') Cloud.checkAgain();
+    if (act === 'sign-out') Cloud.signOut();
+    if (act === 'backup') downloadBackup();
+  });
+}
+
 /* ================= Router ================= */
 let nowTimer;
 function setTab(name) { $$('.tabbar a').forEach(a => a.classList.toggle('active', a.dataset.tab === name)); }
@@ -1058,6 +1087,13 @@ function render() {
   clearInterval(nowTimer);
   // replace the view element so old listeners are dropped
   const fresh = view.cloneNode(false); view.replaceWith(fresh); view = fresh;
+  const locked = Cloud.isLocked();
+  document.body.classList.toggle('locked', locked);
+  if (locked) {
+    importDraft = null; $('#sheet-root').innerHTML = ''; // nothing from the family stays behind the login screen
+    view.innerHTML = viewLogin(); bindLogin();
+    return;
+  }
   const [path, qs] = location.hash.replace(/^#/, '').split('?');
   const q = new URLSearchParams(qs || '');
   const parts = path.split('/').filter(Boolean);
@@ -1108,8 +1144,6 @@ function bindCommon(trip, it) {
     const a = e.target.closest('[data-act]'); if (!a) return;
     const act = a.dataset.act;
     if (act === 'hide-install') { localStorage.setItem('wayfarer.hideInstall', '1'); render(); }
-    if (act === 'hide-family') { localStorage.setItem('wayfarer.hideFamily', '1'); render(); }
-    if (act === 'sign-in') Cloud.signIn();
     if (act === 'share-trip' && trip) shareTrip(trip);
     if (act === 'driver') {
       const target = it || pickNowTrip().trip?.items.find(x => x.id === a.dataset.id);
@@ -1144,7 +1178,8 @@ const typing = () => { const a = document.activeElement; return a && view.contai
 S.onChange(kind => {
   if (kind === 'local') return; // the screen that made the change redraws itself
   if (kind === 'session') applyTheme();
-  if (typing() || $('#sheet-root').children.length) { redrawLater = true; return; }
+  const lockChanged = Cloud.isLocked() !== document.body.classList.contains('locked');
+  if (!lockChanged && (typing() || $('#sheet-root').children.length)) { redrawLater = true; return; }
   const y = window.scrollY; render(); window.scrollTo(0, y);
 });
 document.addEventListener('focusout', () => setTimeout(() => {

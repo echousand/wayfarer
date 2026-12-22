@@ -294,10 +294,15 @@ svg.inl { width: 16px; height: 16px; stroke: currentColor; vertical-align: -3px;
 .avatar img { width: 100%; height: 100%; object-fit: cover; }
 .role-select { width: auto; min-height: 36px; padding: 4px 8px; font-size: 14px; }
 .family .add-row .role-select { max-width: 45%; }
+.locked .tabbar { display: none; }
+.login { min-height: 80vh; min-height: 80dvh; max-width: 340px; margin: 0 auto; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+.login img { border-radius: 20px; }
+.login h1 { margin: 16px 0 24px; }
+.login h2 { margin: 0; }
+.login p { color: var(--ink-2); overflow-wrap: anywhere; }
 .google-btn { display: flex; gap: 10px; align-items: center; justify-content: center; }
 .google-btn svg { background: #fff; border-radius: 50%; padding: 2px; width: 22px; height: 22px; }
 .who-packed { margin-top: 2px; text-decoration: none; }
 .check[disabled] { opacity: .7; cursor: default; }
 .changes summary { font-weight: 600; cursor: pointer; }
 .changes .li { text-decoration: none; color: inherit; }
-.family-banner .row-btns { gap: 8px; }
