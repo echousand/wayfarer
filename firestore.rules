@@ -25,13 +25,12 @@ service cloud.firestore {
     match /families/{fid} {
       // Members see their family. Someone who was invited can see the invite so they can accept it.
       allow read: if signedIn() && (request.auth.uid in resource.data.memberUids
-                                    || myEmail() in resource.data.inviteEmails);
+                                    || (request.auth.token.email_verified == true
+                                        && myEmail() in resource.data.inviteEmails));
 
-      // Starting a new family: you are its only member and its owner.
-      allow create: if signedIn()
-        && request.resource.data.memberUids == [request.auth.uid]
-        && request.resource.data.roles[request.auth.uid] == 'owner'
-        && validRoles(request.resource.data);
+      // The app is private: nobody can start another family. People get in only when the owner invites them.
+      // (README, "Turn on family sharing", explains how the very first family is made.)
+      allow create: if false;
 
       allow update: if signedIn() && validRoles(request.resource.data) && (
         // The owner manages the family, but can't remove or demote themselves by accident.
@@ -54,7 +53,7 @@ service cloud.firestore {
           && request.resource.data.members.diff(resource.data.members).affectedKeys().hasOnly([request.auth.uid]))
       );
 
-      // A family of one (someone who signed in before being invited elsewhere) can be removed by its owner.
+      // A family of one (left from before the app was invite-only) can be removed by its owner.
       allow delete: if signedIn() && resource.data.memberUids == [request.auth.uid]
         && resource.data.roles[request.auth.uid] == 'owner';
 

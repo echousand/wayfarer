@@ -29,16 +29,31 @@ let unsubs = [];
 const remote = { trips: new Map(), entries: new Map(), templates: new Map() };
 let firstSnaps = new Set();
 let onError = msg => console.warn(msg);
+let userRun = 0;        // counts sign-in checks, so an older one stops when a newer one starts
 
 export const isConfigured = () => !!(firebaseConfig || EMULATOR);
 export const setErrorHandler = fn => { onError = fn; };
 
 function setStatus(status) { S.session.status = status; S.notify('session'); }
 
+/* ---------------- The login screen ----------------
+   Where family sharing is set up, the app stays behind the login screen until we know this person
+   is in the family. A phone that already joined (it has a cloudFamilyId) may open its saved copy
+   without waiting for the network, so the app still works offline while traveling. */
+let unlocked = false;
+export const isLocked = () => isConfigured() && !unlocked;
+const WAIT_FOR_SIGN_IN = 3000; // on a slow connection, how long a joined phone waits before opening its saved copy
+function unlockSavedCopy() {
+  if (!S.state.cloudFamilyId || unlocked) return;
+  unlocked = true; S.notify('session');
+}
+
 /* ---------------- Start up ---------------- */
 export async function initCloud() {
   if (!isConfigured()) { S.session.status = 'off'; return; }
-  setStatus(S.state.cloudFamilyId ? 'connecting' : 'signed-out');
+  setStatus('connecting');
+  if (!navigator.onLine) unlockSavedCopy();
+  const slow = setTimeout(unlockSavedCopy, WAIT_FOR_SIGN_IN);
   try {
     const [app, auth, fs] = await Promise.all([
       import(`${SDK}/firebase-app.js`), import(`${SDK}/firebase-auth.js`), import(`${SDK}/firebase-firestore.js`),
@@ -59,9 +74,11 @@ export async function initCloud() {
     }
     fb = { app, auth, fs, authI, db };
     auth.getRedirectResult(authI).catch(e => onError(signInMessage(e)));
-    auth.onAuthStateChanged(authI, u => { onUser(u).catch(e => { console.error(e); onError(`Family sync problem: ${e.code || e.message}`); setStatus('error'); }); });
+    auth.onAuthStateChanged(authI, u => { clearTimeout(slow); checkUser(u); });
   } catch (e) {
     console.warn('Family sync unavailable', e);
+    clearTimeout(slow);
+    unlockSavedCopy();
     setStatus(navigator.onLine ? 'error' : 'offline');
   }
 }
@@ -90,55 +107,90 @@ export async function signIn() {
 
 export async function signOut() {
   if (!fb) return;
+  stopListening();
   await fb.auth.signOut(fb.authI);
 }
 
 /* ---------------- Signed in or out ---------------- */
 const firstName = s => (s || '').trim().split(/\s+/)[0];
 
-async function onUser(u) {
+async function checkUser(u) {
+  const run = ++userRun;
+  try { await onUser(u, () => run !== userRun); }
+  catch (e) {
+    if (run !== userRun) return;
+    if (e.code === 'unavailable') { setStatus('offline'); return; }
+    console.error(e);
+    onError(`Family sync problem: ${e.code || e.message}`);
+    setStatus('error');
+  }
+}
+// Look again, for example after the owner sends an invite or the phone is back online.
+export async function checkAgain() {
+  if (!fb) { location.reload(); return; }
+  await checkUser(fb.authI.currentUser);
+}
+window.addEventListener('online', () => { if (S.session.status === 'offline' && (fb || isLocked())) checkAgain(); });
+
+// The family's trips stay in the cloud; this phone forgets them until someone in the family signs in.
+// Trips that never joined a family exist only on this phone, so those are kept.
+function forgetFamily() {
+  unlocked = false; famId = '';
+  S.session.role = ''; S.session.family = null;
+  if (!S.state.cloudFamilyId) return;
+  S.state.trips = []; S.state.templates = []; S.state.cloudFamilyId = '';
+  S.state.pending = { upserts: [], deletes: [] };
+  S.saveFromCloud();
+}
+
+async function onUser(u, stale) {
   stopListening();
   if (!u) {
-    const hadFamily = !!S.state.cloudFamilyId;
-    S.session.user = null; S.session.role = ''; S.session.family = null;
-    if (hadFamily) {
-      // The family's trips stay in the cloud; this phone forgets them until someone signs in again.
-      S.state.trips = []; S.state.templates = []; S.state.cloudFamilyId = '';
-      S.state.pending = { upserts: [], deletes: [] };
-      S.saveFromCloud();
-    }
+    S.session.user = null;
+    forgetFamily();
     setStatus('signed-out');
     return;
   }
+  if (S.state.cloudFamilyId) unlocked = true;
   const email = (u.email || '').toLowerCase();
   S.session.user = { uid: u.uid, name: firstName(u.displayName) || email.split('@')[0], fullName: u.displayName || '', email, photo: u.photoURL || '' };
   setStatus('connecting');
 
   const { fs, db } = fb;
   const families = fs.collection(db, 'families');
-  let fam = null, how = 'member';
+  let fam = null, joinedNow = false;
   const mine = await fs.getDocs(fs.query(families, fs.where('memberUids', 'array-contains', u.uid)));
   // If you somehow ended up in more than one, use the one with the most people.
   const list = mine.docs.map(d => ({ id: d.id, data: d.data() })).sort((a, b) => b.data.memberUids.length - a.data.memberUids.length);
   fam = list[0] || null;
+  if (stale()) return;
+  // Offline, an empty answer only means this phone has no saved copy of the family. Ask again when online.
+  if (!fam && mine.metadata.fromCache) { setStatus('offline'); return; }
   let abandon = null;
   if (email) {
-    // Someone who signed in before they were invited got a family of their own.
+    // Before the app was invite-only, someone who signed in early got a family of their own.
     // If that family is just them, an invite moves them into the family that invited them.
     const soloOwner = fam && fam.data.memberUids.length === 1 && fam.data.roles[u.uid] === 'owner';
-    if (!fam || soloOwner) {
+    if (!fam || (soloOwner && !mine.metadata.fromCache)) {
       const joined = await claimInvite(email);
+      if (stale()) return;
       if (joined) {
         if (fam) {
           const oldTrips = await fs.getDocs(fs.query(fs.collection(db, 'families', fam.id, 'trips'), fs.limit(1)));
           // Trips already on this phone come along to the new family; only then is the old one safe to remove.
           if (oldTrips.empty || S.state.cloudFamilyId === fam.id) abandon = fam.id;
         }
-        fam = joined; how = 'joined';
+        fam = joined; joinedNow = true;
       }
     }
   }
-  if (!fam) { fam = await createFamily(); how = 'created'; }
+  if (!fam) {
+    // Not in the family and not invited: no way in. firestore.rules refuses new families too.
+    const wasMember = !!S.state.cloudFamilyId;
+    forgetFamily();
+    setStatus(wasMember ? 'removed' : 'denied');
+    return;
+  }
 
   famId = fam.id;
   const role = fam.data.roles[u.uid];
@@ -151,37 +203,23 @@ async function onUser(u) {
     if (local.length && !canWrite) localStorage.setItem('wayfarer.beforeFamily', JSON.stringify(S.state.trips));
     S.state.cloudFamilyId = fam.id;
     if (!canWrite) S.state.trips = [];
-    if (how !== 'created') S.state.templates = []; // the family's templates arrive from the cloud
+    S.state.templates = []; // the family's templates arrive from the cloud
     const keys = [...S.flatten().keys()];
     S.state.pending = { upserts: canWrite ? keys : [], deletes: [] };
     S.persist();
-    S.session.joinedNote = how === 'joined' ? `You joined ${fam.data.name}` : how === 'created' && local.length ? `Your ${local.length} trip${local.length === 1 ? ' is' : 's are'} now in your family space` : '';
+    S.session.joinedNote = joinedNow ? `You joined ${fam.data.name}` : '';
   }
+  unlocked = true;
+  S.notify('session');
   await flush();
   listen();
   if (abandon) fs.deleteDoc(fs.doc(db, 'families', abandon)).catch(e => console.warn('Could not remove the old family', e));
 }
 
-async function createFamily() {
-  const { fs, db } = fb;
-  const u = S.session.user;
-  const ref = fs.doc(fs.collection(db, 'families'));
-  const data = {
-    name: `${u.name}'s family`,
-    roles: { [u.uid]: 'owner' },
-    memberUids: [u.uid],
-    members: { [u.uid]: { name: u.fullName || u.name, email: u.email, photo: u.photo } },
-    invites: {}, inviteEmails: [],
-    createdAt: Date.now(),
-  };
-  await fs.setDoc(ref, data);
-  return { id: ref.id, data };
-}
-
 async function claimInvite(email) {
   const { fs, db } = fb;
   const u = S.session.user;
-  const found = await fs.getDocs(fs.query(fs.collection(db, 'families'), fs.where('inviteEmails', 'array-contains', email), fs.limit(1)));
+  const found = await fs.getDocsFromServer(fs.query(fs.collection(db, 'families'), fs.where('inviteEmails', 'array-contains', email), fs.limit(1)));
   if (found.empty) return null;
   const ref = found.docs[0].ref;
   return fs.runTransaction(db, async tx => {
@@ -242,10 +280,7 @@ function listen() {
 
 function removedFromFamily() {
   stopListening();
-  S.session.role = ''; S.session.family = null;
-  S.state.trips = []; S.state.templates = []; S.state.cloudFamilyId = '';
-  S.state.pending = { upserts: [], deletes: [] };
-  S.saveFromCloud();
+  forgetFamily();
   setStatus('removed');
 }
 
