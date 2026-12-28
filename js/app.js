@@ -891,13 +891,17 @@ function viewPackingHome() {
 const tplLabel = s => (s === 'Each person' || s === 'Shared' ? secLabel(s) : `Only ${s}`);
 const lastTplPick = new Map(); // template id -> who the last item was for
 
+const templateSections = t => [...new Set(['Each person', ...S.allTravelers(), ...t.items.map(i => i.section).filter(s => s !== 'Shared'), 'Shared'])];
+
 function viewTemplate(t) {
   const ed = S.canEdit();
-  const secs = [...new Set(['Each person', ...S.allTravelers(), ...t.items.map(i => i.section).filter(s => s !== 'Shared'), 'Shared'])];
+  const secs = templateSections(t);
   const trips = S.state.trips.filter(x => tripStatus(x) !== 'past').sort((a, b) => tripSortKey(a).localeCompare(tripSortKey(b)));
   return `<div class="topbar">${backLink('#/packing', 'Packing')}</div>
     ${ed ? `<label class="field"><span>Template name</span><input class="input" id="tpl-name" value="${esc(t.name)}"></label>` : `<h1>${esc(t.name)}</h1>`}
-    <div data-part="list">${secs.map(s => { const list = t.items.filter(i => i.section === s); return list.length ? `<h3>${esc(tplLabel(s))}</h3><div class="list">${list.map(i => `<div class="li"><div class="grow">${esc(i.text)}</div>${ed ? `<button class="x-btn" data-act="del-ti" data-i="${t.items.indexOf(i)}" aria-label="Remove">${icon('x')}</button>` : ''}</div>`).join('')}</div>` : ''; }).join('')}</div>
+    <div data-part="list">${secs.map(s => { const list = t.items.filter(i => i.section === s); return list.length ? `<h3>${esc(tplLabel(s))}</h3><div class="list">${list.map(i => ed ? `<div class="li tpl-item" data-text="${esc(i.text)}"><button class="grip" data-section="${esc(s)}" aria-label="Move ${esc(i.text)}">${icon('grip')}</button>
+      <button class="grow item-text" data-act="edit-ti" data-i="${t.items.indexOf(i)}">${esc(i.text)}</button><button class="x-btn" data-act="del-ti" data-i="${t.items.indexOf(i)}" aria-label="Remove">${icon('x')}</button></div>` : `<div class="li"><div class="grow">${esc(i.text)}</div></div>`).join('')}</div>` : ''; }).join('')}
+    ${ed && t.items.length ? `<p class="muted small">Tap an item to change it. Drag the handle on its left to move it.</p>` : ''}</div>
     ${ed ? `<form class="card" id="tpl-add"><div class="add-row"><input class="input" name="text" placeholder="Add an item" aria-label="Item" autocomplete="off" required>
       <select class="input" name="section" aria-label="Who it is for" style="max-width:42%">${personOptions(secs, lastTplPick.get(t.id), tplLabel)}</select></div>
       <p class="muted small">"Each person" items are copied to every traveler's list. "${SHARED_LABEL}" items go on one list for everyone. Pick one person for things only they pack; trips without them skip those.</p>
@@ -909,6 +913,61 @@ function viewTemplate(t) {
     }).join('')}</div><p class="muted small">Adds anything missing from the trip's list. Nothing already there is removed or unticked.</p>` : ''}</div>
     <div class="row-btns" style="justify-content:center"><button class="btn danger" data-act="del-tpl">Delete template</button></div>` : ''}
     ${byline(t) && S.session.user ? `<p class="muted small byline">${esc(byline(t))}</p>` : ''}`;
+}
+
+function editTemplateItemSheet(t, item, done) {
+  const root = $('#sheet-root'), { text, section } = item;
+  root.innerHTML = `<div class="overlay"><form class="sheet" id="ti-edit" role="dialog" aria-modal="true" aria-label="Edit item"><div class="grab"></div>
+    <label class="field"><span>Item</span><input class="input" name="text" value="${esc(text)}" autocomplete="off" required></label>
+    <label class="field"><span>Who it is for</span><select class="input" name="section">${personOptions(templateSections(t), section, tplLabel)}</select></label>
+    <button class="btn block" type="submit">Save</button>
+    <button class="btn ghost block" type="button" data-cancel>Cancel</button></form></div>`;
+  const close = () => { root.innerHTML = ''; };
+  const form = $('#ti-edit');
+  form.text.focus();
+  root.querySelector('[data-cancel]').onclick = close;
+  root.querySelector('.overlay').onclick = e => { if (e.target.classList.contains('overlay')) close(); };
+  form.onsubmit = e => {
+    e.preventDefault();
+    const next = form.text.value.trim(); if (!next) return;
+    // the family may have changed the template meanwhile, so look the item up again
+    const now = S.state.templates.includes(t) && t.items.find(i => i.text === text && i.section === section);
+    const to = form.section.value;
+    close();
+    if (!now) { redraw(); toast('Someone else just changed or removed this item'); return; }
+    now.text = next; now.section = to;
+    S.save(); done();
+  };
+}
+
+// Drag a row by its handle, with a finger or the mouse. drop() gets the section and its texts in the new order.
+function startDrag(e, drop, cancel) {
+  const grip = e.target.closest('.grip'); if (!grip || e.button) return;
+  const row = grip.closest('.li'), list = row.parentNode;
+  let y = e.clientY, from = y + window.scrollY, going = true, moved = false;
+  grip.setPointerCapture(e.pointerId);
+  row.classList.add('dragging');
+  const place = () => {
+    const by = () => y + window.scrollY - from;
+    // step past a neighbor once the row is halfway over it; the neighbor moves, so the finger keeps its grip
+    for (let n; (n = row.nextElementSibling) && by() > n.offsetHeight / 2;) { from += n.offsetHeight; row.before(n); }
+    for (let n; (n = row.previousElementSibling) && -by() > n.offsetHeight / 2;) { from -= n.offsetHeight; row.after(n); }
+    row.style.transform = `translateY(${by()}px)`;
+  };
+  const frame = () => {
+    if (!going || !row.isConnected) return;
+    const edge = 90; // near the top or bottom of the screen, scroll along
+    if (y < edge) window.scrollBy(0, -8); else if (y > window.innerHeight - edge) window.scrollBy(0, 8);
+    place(); requestAnimationFrame(frame);
+  };
+  grip.onpointermove = ev => { if (y !== ev.clientY) { y = ev.clientY; if (!moved) { moved = true; requestAnimationFrame(frame); } } };
+  const end = ok => ev => {
+    if (!going) return;
+    going = false; grip.onpointermove = grip.onpointerup = grip.onpointercancel = null;
+    if (!row.isConnected) return;
+    if (ok && moved) { y = ev.clientY; place(); drop(grip.dataset.section, $$('.li', list).map(r => r.dataset.text)); } else cancel();
+  };
+  grip.onpointerup = end(true); grip.onpointercancel = end(false);
 }
 
 function bindTemplate(t) {
@@ -925,8 +984,21 @@ function bindTemplate(t) {
     f.text.value = ''; f.text.focus();
     if (text) { t.items.push({ text, section: f.section.value }); lastTplPick.set(t.id, f.section.value); S.save(); refresh(); }
   });
+  const reorder = (section, texts) => { S.reorderTemplate(t, section, texts); refresh(); };
+  view.addEventListener('pointerdown', e => startDrag(e, reorder, refresh));
+  view.addEventListener('keydown', e => { // the handle also works with the arrow keys
+    const grip = e.target.closest('.grip'), step = { ArrowUp: -1, ArrowDown: 1 }[e.key]; if (!grip || !step) return;
+    e.preventDefault();
+    const row = grip.closest('.li'), rows = $$('.li', row.parentNode), i = rows.indexOf(row), texts = rows.map(r => r.dataset.text);
+    if (!rows[i + step]) return;
+    [texts[i], texts[i + step]] = [texts[i + step], texts[i]];
+    const { section } = grip.dataset;
+    reorder(section, texts);
+    $$('.grip', view).filter(g => g.dataset.section === section)[i + step]?.focus();
+  });
   view.addEventListener('click', e => {
     const a = e.target.closest('[data-act]'); if (!a) return;
+    if (a.dataset.act === 'edit-ti') editTemplateItemSheet(t, t.items[+a.dataset.i], refresh);
     if (a.dataset.act === 'del-ti') { t.items.splice(+a.dataset.i, 1); S.save(); refresh(); }
     if (a.dataset.act === 'tpl-to-trip') {
       const trip = S.getTrip(a.dataset.id);

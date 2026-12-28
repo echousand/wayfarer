@@ -73,10 +73,11 @@ function trackChanges() {
   const now = flatten();
   const who = me(), at = Date.now();
   const upserts = [], deletes = [];
+  let added = 0; // things added together get slightly different times, so they keep their order when synced
   for (const [k, e] of now) {
     const fp = fingerprint(e.data);
     if (last.get(k) === fp) continue;
-    if (!e.obj.createdBy) { e.obj.createdBy = who; e.obj.createdAt = at; }
+    if (!e.obj.createdBy) { e.obj.createdBy = who; e.obj.createdAt = at + added++; }
     e.obj.updatedBy = who; e.obj.updatedAt = at;
     upserts.push(k);
   }
@@ -280,6 +281,14 @@ export function listAsTemplateItems(trip) {
     for (const sec of sections) if (!(everyone && people.includes(sec))) out.push({ text, section: sec });
   }
   return out;
+}
+// Puts one section of a template in the order of the given texts. Items not named (someone just added them) go last.
+export function reorderTemplate(tpl, section, texts) {
+  const rest = tpl.items.filter(i => i.section === section), sorted = [];
+  for (const text of texts) { const i = rest.findIndex(x => x.text === text); if (i >= 0) sorted.push(...rest.splice(i, 1)); }
+  sorted.push(...rest);
+  tpl.items = tpl.items.map(i => (i.section === section ? sorted.shift() : i));
+  save();
 }
 // Adds items to a template, skipping ones it already has. Returns how many were added.
 export function mergeIntoTemplate(tpl, items) {
