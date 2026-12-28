@@ -8,7 +8,7 @@ Our family's trip organizer: a free web app that installs to the iPhone Home Scr
 - Tap a stop to see it read-only first, with directions, notes and an Edit button
 - Notes on each stop, plus general notes for the whole trip
 - Import plans and bookings from ChatGPT, Claude or Gemini: JSON or plain text, pasted or opened from a file. You review everything before it's added (with undo)
-- Packing lists with a section for each person and one for the whole family; family templates you can apply to a trip, update, and pull new items from
+- Packing lists with a section for each person and one for the whole family; family templates you can apply to a trip, update, and pull new items from. Template items can be for everyone, one person, or the whole family. Template items can be renamed, given to someone else, and dragged into order
 - Directions in the right map app per country (Google Maps in the US and most places, Apple Maps in mainland China, Naver in South Korea) and "Show to driver" cards
 - Pastel themes, light and dark mode
 - **Family sharing**: sign in with Google, everyone sees the same trips, each person is an Owner, Editor or Viewer, and every change shows who made it

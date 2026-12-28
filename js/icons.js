@@ -19,6 +19,7 @@ const P = {
   map: '<path d="M9 4L3 6.5v13.5l6-2.5 6 2.5 6-2.5V4l-6 2.5z M9 4v13.5M15 6.5V20"/>',
   ticket: '<path d="M4 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2a2 2 0 0 0 0-4z"/><path d="M14 5v12" stroke-dasharray="2 2"/>',
   import: '<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>',
+  grip: '<path d="M5 9h14M5 15h14"/>',
   edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
   car: '<path d="M5 16V11l2-5h10l2 5v5M5 16h14"/>',
   share: '<path d="M12 3v13M7 8l5-5 5 5M5 13v7h14v-7"/>',
