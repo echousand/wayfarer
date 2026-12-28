@@ -117,6 +117,8 @@ html[data-mode="dark"] .btn:not(.secondary):not(.ghost):not(.danger) { color: #1
   display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
 }
 .icon-btn svg { width: 22px; height: 22px; stroke: currentColor; }
+.h3-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.h3-row a { padding: 6px 0; }
 .row-btns { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
 
 /* ---------- Cards ---------- */

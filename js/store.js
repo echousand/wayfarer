@@ -47,7 +47,7 @@ export const isOwner = () => !session.user || session.role === 'owner';
    On each save we compare entities with how they looked at the last save. Anything new or
    changed is stamped with who changed it and when, and handed to the cloud sync. */
 const META = ['createdBy', 'createdAt', 'updatedBy', 'updatedAt'];
-const LOCAL_ONLY = ['items', 'notes', 'packing', 'imports'];
+const LOCAL_ONLY = ['items', 'notes', 'packing', 'imports', 'lastPackedFor'];
 const strip = (o, drop) => { const c = {}; for (const k in o) if (!drop.includes(k)) c[k] = o[k]; return c; };
 
 // Map of key -> {col, id, obj, data}. Keys look like "trips/<id>", "entries/<id>", "templates/<id>".
@@ -208,7 +208,36 @@ export function findClashes(items) {
 
 /* ---------- Packing ---------- */
 export function addPacking(trip, text, section = 'Shared') {
-  trip.packing.push({ id: uid(), text, section, done: false }); save();
+  trip.packing.push({ id: uid(), text, section, done: false });
+  trip.lastPackedFor = section; // the next item starts with the same person, on this phone only
+  save();
+}
+const sameText = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+// Which of the trip's lists a template item goes on. An item for one person is left out when they are not on the trip.
+function listsFor(trip, it) {
+  const sec = it.section || 'Shared';
+  if (sec === 'Each person') return trip.travelers.length ? trip.travelers : ['Me'];
+  if (sec === 'Shared' || sec === 'Me' || !trip.travelers.length) return [sec];
+  return trip.travelers.filter(n => sameText(n, sec)).slice(0, 1);
+}
+// People a template has items for who are not on this trip.
+export const leftOut = (trip, tpl) => [...new Set(tpl.items.filter(it => !listsFor(trip, it).length).map(it => it.section))];
+// Everyone who can be picked for a template item: the travelers on the family's trips.
+export function allTravelers() {
+  const names = [];
+  for (const n of state.trips.flatMap(t => t.travelers)) if (!names.some(x => sameText(x, n))) names.push(n);
+  return names;
+}
+// The templates a trip still uses: ones it was started from that still have an item on its list.
+export function usedTemplates(trip) {
+  const texts = new Set(trip.packing.map(p => p.text.trim().toLowerCase()));
+  return (trip.templateIds || []).map(id => state.templates.find(t => t.id === id))
+    .filter(t => t && t.items.some(i => texts.has(i.text.trim().toLowerCase())));
+}
+export function removePacking(trip, id) {
+  trip.packing = trip.packing.filter(x => x.id !== id);
+  trip.templateIds = usedTemplates(trip).map(t => t.id);
+  save();
 }
 // Adds a template's items to a trip, skipping anything already on the list. Returns how many were added.
 // The trip remembers the template, so later changes to the template can be pulled in with syncTemplates.
@@ -216,8 +245,7 @@ export function applyTemplate(trip, tpl, { remember = true, quiet = false } = {}
   const have = new Set(trip.packing.map(p => p.text.trim().toLowerCase() + '|' + p.section));
   let added = 0;
   for (const it of tpl.items) {
-    const sections = it.section === 'Each person' ? (trip.travelers.length ? trip.travelers : ['Me']) : [it.section || 'Shared'];
-    for (const section of sections) {
+    for (const section of listsFor(trip, it)) {
       const k = it.text.trim().toLowerCase() + '|' + section;
       if (!have.has(k)) { trip.packing.push({ id: uid(), text: it.text, section, done: false }); have.add(k); added++; }
     }
@@ -228,11 +256,9 @@ export function applyTemplate(trip, tpl, { remember = true, quiet = false } = {}
 }
 export function syncTemplates(trip) {
   let added = 0;
-  for (const id of trip.templateIds || []) {
-    const tpl = state.templates.find(t => t.id === id);
-    if (tpl) added += applyTemplate(trip, tpl, { quiet: true });
-  }
-  trip.templateIds = (trip.templateIds || []).filter(id => state.templates.some(t => t.id === id));
+  const used = usedTemplates(trip);
+  for (const tpl of used) added += applyTemplate(trip, tpl, { quiet: true });
+  trip.templateIds = used.map(t => t.id);
   save();
   return added;
 }

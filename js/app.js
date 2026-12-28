@@ -9,7 +9,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 let view = $('#view');
 const PALETTES = ['sage', 'blush', 'lavender', 'sky', 'butter', 'peach'];
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.2.0';
 
 /* ================= Theme ================= */
 const darkMQ = matchMedia('(prefers-color-scheme: dark)');
@@ -764,12 +764,35 @@ function sectionsFor(trip) {
   return [...names, 'Shared'];
 }
 
+// Redraw everything on a packing screen except its "add an item" form, so a change from the family
+// (or a tick) never clears what someone is typing, closes the keyboard, or swallows a tap on Add.
+function refreshAroundForm(html) {
+  const next = document.createElement('div'); next.innerHTML = html; hydrateIcons(next);
+  const form = $('form', view), steady = form?.contains(document.activeElement), before = form?.getBoundingClientRect().top;
+  $$('[data-part]', next).forEach(p => $(`[data-part="${p.dataset.part}"]`, view).replaceChildren(...p.childNodes));
+  const now = form?.section, fresh = $('form', next)?.section;
+  if (now && fresh && now !== document.activeElement && now.textContent !== fresh.textContent) {
+    const picked = now.value;
+    now.replaceChildren(...fresh.childNodes);
+    if ([...now.options].some(o => o.value === picked)) now.value = picked;
+  }
+  // the list above the form grew: keep the form where it was on the screen
+  if (steady) window.scrollBy(0, form.getBoundingClientRect().top - before);
+}
+const personOptions = (secs, picked, label) => secs.map(s => `<option value="${esc(s)}" ${s === picked ? 'selected' : ''}>${esc(label(s))}</option>`).join('');
+// What to say after adding a template to a trip.
+function templateNote(trip, t, n) {
+  const out = S.leftOut(trip, t);
+  return (n ? `Added ${n} item${n === 1 ? '' : 's'} from ${t.name}` : out.length ? `Nothing new to add from ${t.name}` : `Everything in ${t.name} is already on the list`)
+    + (out.length ? `. Skipped items for ${out.join(' and ')}, not on this trip` : '');
+}
+
 function viewTripPacking(trip) {
   const secs = sectionsFor(trip);
   const done = trip.packing.filter(p => p.done).length;
   const ed = S.canEdit();
-  const linked = (trip.templateIds || []).map(id => S.state.templates.find(t => t.id === id)).filter(Boolean);
-  return `
+  const linked = S.usedTemplates(trip);
+  return `<div data-part="list">
     <div class="topbar">${backLink('#/', 'Trips')}${ed ? `<a class="icon-btn" href="#/trip/${trip.id}/edit" aria-label="Edit trip">${icon('edit')}</a>` : ''}</div>
     ${tripHero(trip)}
     ${tripTabs(trip, 'pack')}
@@ -783,35 +806,41 @@ function viewTripPacking(trip) {
         <button class="check ${p.done ? 'on' : ''}" data-act="toggle-pack" data-id="${p.id}" aria-label="Packed" ${ed ? '' : 'disabled'}>${icon('check')}</button>
         <div class="grow ${p.done ? 'done-text' : ''}">${esc(p.text)}${p.done && S.session.user && p.updatedBy ? `<div class="muted small who-packed">packed by ${esc(whoName(p.updatedBy))}</div>` : ''}</div>
         ${ed ? `<button class="x-btn" data-act="del-pack" data-id="${p.id}" aria-label="Remove">${icon('x')}</button>` : ''}</div>`).join('')}</div>`;
-    }).join('')}
+    }).join('')}</div>
     ${ed ? `<form class="card" id="pack-add">
-      <div class="add-row"><input class="input" name="text" placeholder="Add an item" required>
-      <select class="input" name="section" style="max-width:40%">${secs.map(s => `<option value="${esc(s)}">${esc(secLabel(s))}</option>`).join('')}</select></div>
+      <div class="add-row"><input class="input" name="text" placeholder="Add an item" aria-label="Item" autocomplete="off" required>
+      <select class="input" name="section" aria-label="Who it is for" style="max-width:40%">${personOptions(secs, trip.lastPackedFor, secLabel)}</select></div>
       <button class="btn block" style="margin-top:10px" type="submit">Add</button>
     </form>
-    <h3>Templates</h3>
+    <div data-part="templates"><div class="h3-row"><h3>Templates</h3><a class="small" href="#/packing?at=templates">Edit templates</a></div>
     ${linked.length ? `<div class="card small">Using ${linked.map(t => `<b>${esc(t.name)}</b>`).join(', ')}.
-      <div class="row-btns" style="margin-top:8px"><button class="btn secondary small" data-act="sync-tpl">Get new items from ${linked.length === 1 ? 'this template' : 'these templates'}</button></div>
-      <div class="muted small">Adds anything added to the template since, without duplicates. Nothing is removed.</div></div>` : ''}
+      <div class="row-btns" style="margin-top:8px"><button class="btn secondary small" data-act="unlink-tpl">Stop using</button><button class="btn secondary small" data-act="sync-tpl">Get new items from ${linked.length === 1 ? 'this template' : 'these templates'}</button></div>
+      <div class="muted small">Adds anything added to the template since, without duplicates. If you stop using ${linked.length === 1 ? 'it' : 'them'}, the items stay on this list.</div></div>` : ''}
     <div class="row-btns">${S.state.templates.filter(t => !linked.includes(t)).map(t => `<button class="btn secondary" data-act="apply-tpl" data-id="${t.id}">+ ${esc(t.name)}</button>`).join('')}</div>
-    ${trip.packing.length ? `<div class="row-btns"><button class="btn ghost" data-act="save-tpl">Save this list as a template</button><button class="btn ghost" data-act="reset-pack">Untick all</button></div>` : ''}` : ''}`;
+    ${trip.packing.length ? `<div class="row-btns"><button class="btn ghost" data-act="save-tpl">Save this list as a template</button><button class="btn ghost" data-act="reset-pack">Untick all</button></div>` : ''}</div>` : ''}`;
 }
 
 function bindTripPacking(trip) {
   if (!S.canEdit()) return;
+  const refresh = refreshScreen = () => (S.getTrip(trip.id) === trip && S.canEdit() ? refreshAroundForm(viewTripPacking(trip)) : render());
   $('#pack-add').addEventListener('submit', e => {
     e.preventDefault();
-    const f = e.target; S.addPacking(trip, f.text.value.trim(), f.section.value);
-    render(); $('#pack-add input').focus();
+    const f = e.target, text = f.text.value.trim();
+    f.text.value = ''; f.text.focus();
+    if (text) { S.addPacking(trip, text, f.section.value); refresh(); }
   });
   view.addEventListener('click', e => {
     const a = e.target.closest('[data-act]'); if (!a) return;
     const act = a.dataset.act;
-    if (act === 'toggle-pack') { const p = trip.packing.find(x => x.id === a.dataset.id); p.done = !p.done; S.save(); render(); }
-    if (act === 'del-pack') { trip.packing = trip.packing.filter(x => x.id !== a.dataset.id); S.save(); render(); }
-    if (act === 'apply-tpl') { const t = S.state.templates.find(x => x.id === a.dataset.id); const n = S.applyTemplate(trip, t); render(); toast(n ? `Added ${n} items from ${t.name}` : `Everything in ${t.name} is already on the list`); }
-    if (act === 'sync-tpl') { const n = S.syncTemplates(trip); render(); toast(n ? `Added ${n} new item${n === 1 ? '' : 's'}` : 'Already up to date'); }
-    if (act === 'reset-pack') { trip.packing.forEach(p => { p.done = false; }); S.save(); render(); }
+    if (act === 'toggle-pack') { const p = trip.packing.find(x => x.id === a.dataset.id); p.done = !p.done; S.save(); refresh(); }
+    if (act === 'del-pack') { S.removePacking(trip, a.dataset.id); refresh(); }
+    if (act === 'apply-tpl') { const t = S.state.templates.find(x => x.id === a.dataset.id); const n = S.applyTemplate(trip, t); refresh(); toast(templateNote(trip, t, n)); }
+    if (act === 'sync-tpl') { const n = S.syncTemplates(trip); refresh(); toast(n ? `Added ${n} new item${n === 1 ? '' : 's'}` : 'Already up to date'); }
+    if (act === 'unlink-tpl') {
+      const was = trip.templateIds; trip.templateIds = []; S.save(); refresh();
+      toast('Stopped using templates. The items are still here.', { label: 'Undo', run: () => { trip.templateIds = was; S.save(); redraw(); } });
+    }
+    if (act === 'reset-pack') { trip.packing.forEach(p => { p.done = false; }); S.save(); refresh(); }
     if (act === 'save-tpl') saveTemplateSheet(trip);
   });
 }
@@ -837,13 +866,13 @@ function saveTemplateSheet(trip) {
     const tpl = { id: uid(), name: e.target.name.value.trim() || `${trip.name} list`, items };
     S.state.templates.push(tpl);
     trip.templateIds ||= []; trip.templateIds.push(tpl.id);
-    S.save(); close(); render(); toast('Template saved');
+    S.save(); close(); redraw(); toast('Template saved');
   };
   root.querySelectorAll('[data-merge]').forEach(b => b.onclick = () => {
     const tpl = S.state.templates.find(t => t.id === b.dataset.merge);
     const n = S.mergeIntoTemplate(tpl, items);
     trip.templateIds ||= []; if (!trip.templateIds.includes(tpl.id)) { trip.templateIds.push(tpl.id); S.save(); }
-    close(); render(); toast(n ? `Added ${n} item${n === 1 ? '' : 's'} to ${tpl.name}` : `${tpl.name} already has everything`);
+    close(); redraw(); toast(n ? `Added ${n} item${n === 1 ? '' : 's'} to ${tpl.name}` : `${tpl.name} already has everything`);
   });
 }
 
@@ -854,42 +883,55 @@ function viewPackingHome() {
     ${trips.length ? `<h3>Trips</h3>${trips.map(t => `<a class="card trip-card c-${t.color}" href="#/trip/${t.id}/packing">
       <div class="name">${esc(t.name)}</div><div class="meta">${t.packing.length ? `${t.packing.filter(p => p.done).length} of ${t.packing.length} packed` : 'No list yet'}</div>
       ${t.packing.length ? `<div class="progress"><span style="width:${packPct(t)}%"></span></div>` : ''}</a>`).join('')}` : `<div class="empty"><div class="big">No upcoming trips</div></div>`}
-    <h3>Templates</h3>
+    <h3 id="templates">Templates</h3>
     <div class="list">${S.state.templates.map(t => `<a class="li" href="#/template/${t.id}"><div class="grow">${esc(t.name)}<div class="muted small">${t.items.length} items</div></div><span class="chev">${icon('chev')}</span></a>`).join('')}</div>
     ${S.canEdit() ? `<div class="row-btns"><button class="btn secondary" data-act="new-tpl">${icon('plus')} New template</button></div>` : ''}`;
 }
 
+const tplLabel = s => (s === 'Each person' || s === 'Shared' ? secLabel(s) : `Only ${s}`);
+const lastTplPick = new Map(); // template id -> who the last item was for
+
 function viewTemplate(t) {
   const ed = S.canEdit();
-  const secs = [...new Set(['Each person', 'Shared', ...t.items.map(i => i.section)])];
+  const secs = [...new Set(['Each person', ...S.allTravelers(), ...t.items.map(i => i.section).filter(s => s !== 'Shared'), 'Shared'])];
   const trips = S.state.trips.filter(x => tripStatus(x) !== 'past').sort((a, b) => tripSortKey(a).localeCompare(tripSortKey(b)));
   return `<div class="topbar">${backLink('#/packing', 'Packing')}</div>
     ${ed ? `<label class="field"><span>Template name</span><input class="input" id="tpl-name" value="${esc(t.name)}"></label>` : `<h1>${esc(t.name)}</h1>`}
-    ${secs.map(s => { const list = t.items.filter(i => i.section === s); return list.length ? `<h3>${esc(secLabel(s))}</h3><div class="list">${list.map(i => `<div class="li"><div class="grow">${esc(i.text)}</div>${ed ? `<button class="x-btn" data-act="del-ti" data-i="${t.items.indexOf(i)}" aria-label="Remove">${icon('x')}</button>` : ''}</div>`).join('')}</div>` : ''; }).join('')}
-    ${ed ? `<form class="card" id="tpl-add"><div class="add-row"><input class="input" name="text" placeholder="Add an item" required>
-      <select class="input" name="section" style="max-width:42%">${secs.map(s => `<option value="${esc(s)}">${esc(secLabel(s))}</option>`).join('')}</select></div>
-      <p class="muted small">"Each person" items are copied to every traveler's list. "${SHARED_LABEL}" items go on one list for everyone.</p>
+    <div data-part="list">${secs.map(s => { const list = t.items.filter(i => i.section === s); return list.length ? `<h3>${esc(tplLabel(s))}</h3><div class="list">${list.map(i => `<div class="li"><div class="grow">${esc(i.text)}</div>${ed ? `<button class="x-btn" data-act="del-ti" data-i="${t.items.indexOf(i)}" aria-label="Remove">${icon('x')}</button>` : ''}</div>`).join('')}</div>` : ''; }).join('')}</div>
+    ${ed ? `<form class="card" id="tpl-add"><div class="add-row"><input class="input" name="text" placeholder="Add an item" aria-label="Item" autocomplete="off" required>
+      <select class="input" name="section" aria-label="Who it is for" style="max-width:42%">${personOptions(secs, lastTplPick.get(t.id), tplLabel)}</select></div>
+      <p class="muted small">"Each person" items are copied to every traveler's list. "${SHARED_LABEL}" items go on one list for everyone. Pick one person for things only they pack; trips without them skip those.</p>
       <button class="btn block" type="submit">Add</button></form>
-    ${trips.length ? `<h3>Use on a trip</h3><div class="list">${trips.map(x => {
-      const using = (x.templateIds || []).includes(t.id);
+    <div data-part="trips">${trips.length ? `<h3>Use on a trip</h3><div class="list">${trips.map(x => {
+      const using = S.usedTemplates(x).includes(t);
       return `<div class="li"><div class="grow">${esc(x.name)}<div class="muted small">${using ? 'Using this template' : esc(fmtTripDates(x))}</div></div>
         <button class="btn secondary small" data-act="tpl-to-trip" data-id="${x.id}">${using ? 'Update' : 'Add'}</button></div>`;
-    }).join('')}</div><p class="muted small">Adds anything missing from the trip's list. Nothing already there is removed or unticked.</p>` : ''}
+    }).join('')}</div><p class="muted small">Adds anything missing from the trip's list. Nothing already there is removed or unticked.</p>` : ''}</div>
     <div class="row-btns" style="justify-content:center"><button class="btn danger" data-act="del-tpl">Delete template</button></div>` : ''}
     ${byline(t) && S.session.user ? `<p class="muted small byline">${esc(byline(t))}</p>` : ''}`;
 }
 
 function bindTemplate(t) {
   if (!S.canEdit()) return;
+  const refresh = refreshScreen = () => {
+    if (!S.state.templates.includes(t) || !S.canEdit()) { render(); return; }
+    refreshAroundForm(viewTemplate(t));
+    const name = $('#tpl-name'); if (name !== document.activeElement) name.value = t.name;
+  };
   $('#tpl-name').addEventListener('change', e => { t.name = e.target.value.trim() || t.name; S.save(); });
-  $('#tpl-add').addEventListener('submit', e => { e.preventDefault(); t.items.push({ text: e.target.text.value.trim(), section: e.target.section.value }); S.save(); render(); $('#tpl-add input').focus(); });
+  $('#tpl-add').addEventListener('submit', e => {
+    e.preventDefault();
+    const f = e.target, text = f.text.value.trim();
+    f.text.value = ''; f.text.focus();
+    if (text) { t.items.push({ text, section: f.section.value }); lastTplPick.set(t.id, f.section.value); S.save(); refresh(); }
+  });
   view.addEventListener('click', e => {
     const a = e.target.closest('[data-act]'); if (!a) return;
-    if (a.dataset.act === 'del-ti') { t.items.splice(+a.dataset.i, 1); S.save(); render(); }
+    if (a.dataset.act === 'del-ti') { t.items.splice(+a.dataset.i, 1); S.save(); refresh(); }
     if (a.dataset.act === 'tpl-to-trip') {
       const trip = S.getTrip(a.dataset.id);
-      const n = S.applyTemplate(trip, t); render();
-      toast(n ? `Added ${n} item${n === 1 ? '' : 's'} to ${trip.name}` : `${trip.name} already has everything`);
+      const n = S.applyTemplate(trip, t); refresh();
+      toast(templateNote(trip, t, n));
     }
     if (a.dataset.act === 'del-tpl') confirmSheet(`Delete the "${t.name}" template? Trips keep their lists.`, 'Delete', () => { S.state.templates = S.state.templates.filter(x => x !== t); S.save(); location.hash = '#/packing'; });
   });
@@ -1081,10 +1123,16 @@ function bindLogin() {
 
 /* ================= Router ================= */
 let nowTimer;
+let redrawLater = false; // a change from the family is waiting to be shown
+let touched = false;     // someone has filled in part of a form on this screen
 function setTab(name) { $$('.tabbar a').forEach(a => a.classList.toggle('active', a.dataset.tab === name)); }
+
+// Set by screens that can redraw themselves around a form in use (the packing screens).
+let refreshScreen = null;
 
 function render() {
   clearInterval(nowTimer);
+  refreshScreen = null; redrawLater = false; touched = false;
   // replace the view element so old listeners are dropped
   const fresh = view.cloneNode(false); view.replaceWith(fresh); view = fresh;
   const locked = Cloud.isLocked();
@@ -1157,6 +1205,7 @@ function bindCommon(trip, it) {
 
 /* ================= Boot ================= */
 function scrollAfterRoute() {
+  if (location.hash.endsWith('?at=templates')) { $('#templates')?.scrollIntoView({ block: 'start' }); return; }
   const anchor = location.hash.match(/#d-(\d{4}-\d{2}-\d{2})$/);
   if (anchor) setTimeout(() => document.getElementById(`d-${anchor[1]}`)?.scrollIntoView({ block: 'start' }), 30);
   else window.scrollTo(0, 0);
@@ -1172,19 +1221,30 @@ S.requestPersistence();
 render();
 
 // When the family changes something on another phone, redraw, but never under someone's fingers:
-// if they are typing, wait until they leave the field.
-let redrawLater = false;
+// not in the middle of a click or tap, and not while a form is being filled in.
+function redraw() {
+  redrawLater = false;
+  if (refreshScreen) { refreshScreen(); return; }
+  const y = window.scrollY; render(); window.scrollTo(0, y);
+}
+let pressing = false; // redrawing between press and release would swallow the click
 const typing = () => { const a = document.activeElement; return a && view.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName); };
+const busy = () => pressing || (!refreshScreen && (touched || typing() || $('#sheet-root').children.length > 0));
+const redrawWhenFree = () => { if (redrawLater && !busy()) redraw(); };
 S.onChange(kind => {
   if (kind === 'local') return; // the screen that made the change redraws itself
   if (kind === 'session') applyTheme();
-  const lockChanged = Cloud.isLocked() !== document.body.classList.contains('locked');
-  if (!lockChanged && (typing() || $('#sheet-root').children.length)) { redrawLater = true; return; }
-  const y = window.scrollY; render(); window.scrollTo(0, y);
+  if (Cloud.isLocked() !== document.body.classList.contains('locked')) { render(); window.scrollTo(0, 0); return; }
+  redrawLater = true; redrawWhenFree();
 });
-document.addEventListener('focusout', () => setTimeout(() => {
-  if (redrawLater && !typing() && !$('#sheet-root').children.length) { redrawLater = false; const y = window.scrollY; render(); window.scrollTo(0, y); }
-}, 50));
+document.addEventListener('input', e => {
+  if (view.contains(e.target) && (e.target.closest('form') || e.target.matches('textarea, input:not([type])'))) touched = true;
+});
+document.addEventListener('submit', () => { touched = false; }, true);
+document.addEventListener('focusout', () => setTimeout(redrawWhenFree, 50));
+document.addEventListener('pointerdown', () => { pressing = true; }, true);
+// the click itself comes just after the release
+for (const ev of ['pointerup', 'pointercancel']) document.addEventListener(ev, () => setTimeout(() => { pressing = false; redrawWhenFree(); }, 100), true);
 Cloud.setErrorHandler(msg => msg && toast(msg));
 Cloud.initCloud();
 

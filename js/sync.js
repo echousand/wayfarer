@@ -301,7 +301,7 @@ function applyRemote() {
 
   const trips = new Map();
   for (const [id, d] of remote.trips) {
-    const t = replaceFields(oldTrips.get(id) || {}, { ...d, id }, ['imports']);
+    const t = replaceFields(oldTrips.get(id) || {}, { ...d, id }, ['imports', 'lastPackedFor']);
     t.items = []; t.notes = []; t.packing = []; t.imports ||= []; t.templateIds ||= []; t.travelers ||= [];
     trips.set(id, t);
   }
@@ -319,7 +319,6 @@ function applyRemote() {
 }
 
 /* ---------------- Sending this phone's changes ---------------- */
-let flushing = null;
 S.setLocalChangeHandler(() => { queueMicrotask(() => { flush(); }); });
 
 export async function flush() {
@@ -327,7 +326,8 @@ export async function flush() {
   const p = S.state.pending;
   if (!p.upserts.length && !p.deletes.length) return;
   if (!S.canEdit()) { S.state.pending = { upserts: [], deletes: [] }; S.persist(); return; }
-  if (flushing) { await flushing; return flush(); }
+  // Never wait for an earlier send to finish: until a change is handed to Firestore, an update arriving
+  // from the family would overwrite it. Firestore keeps the sends in order, also while offline.
   const { fs, db } = fb;
   const me = S.me();
   const flat = S.flatten();
@@ -355,10 +355,10 @@ export async function flush() {
     commits.push(b.commit());
   }
   // Writes are kept on the phone and sent when online; only a refusal from the server is an error.
-  flushing = Promise.all(commits).catch(e => {
+  Promise.all(commits).catch(e => {
     console.error(e);
     onError(e.code === 'permission-denied' ? 'The family owner has not given you permission to change this.' : `Could not save to the family: ${e.code || e.message}`);
-  }).finally(() => { flushing = null; });
+  });
 }
 const pickMeta = o => ({ createdBy: o.createdBy, createdAt: o.createdAt, updatedBy: o.updatedBy, updatedAt: o.updatedAt });
 
